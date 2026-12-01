@@ -114,7 +114,12 @@ export class HttpTransport {
       await this.sseTransport.close();
       this.sseTransport = null;
     }
-    await new Promise<void>((resolve) => this.server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      this.server.close(() => resolve());
+      // Streaming responses can stay open indefinitely. Stop accepting new
+      // sockets before disconnecting clients so shutdown can finish.
+      this.server.closeAllConnections();
+    });
   }
 
   /** Constant-time bearer check; false if no/incorrect token when one is required. */

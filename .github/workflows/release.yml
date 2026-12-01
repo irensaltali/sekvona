@@ -105,11 +105,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
-            platform: mac
+          - platform: mac
             arch: arm64
-          - os: macos-15-intel
-            platform: mac
+          - platform: mac
             arch: x64
           - os: windows-latest
             platform: win
@@ -117,7 +115,7 @@ jobs:
           - os: ubuntu-latest
             platform: linux
             arch: x64
-    runs-on: ${{ matrix.platform == 'mac' && vars.SEKVONA_DEVELOPER_ID_SHA1 != '' && fromJSON('["self-hosted","macOS","ARM64","sekvona-macos-release"]') || matrix.os }}
+    runs-on: ${{ matrix.platform == 'mac' && fromJSON('["self-hosted","macOS","ARM64","sekvona-macos-release"]') || matrix.os }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -143,7 +141,7 @@ jobs:
       - run: yarn install --immutable
       - run: yarn brand:check
       - name: Build Developer ID signed macOS installers and update feed
-        if: matrix.platform == 'mac' && vars.SEKVONA_DEVELOPER_ID_SHA1 != ''
+        if: matrix.platform == 'mac'
         env:
           SEKVONA_MAC_RELEASE: '1'
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -152,21 +150,18 @@ jobs:
         run: |
           yarn config set supportedArchitectures.cpu --json "[\"current\",\"$RELEASE_ARCH\"]"
           bash scripts/build-mac-distributable.sh "$RELEASE_ARCH"
-      - name: Prepare embedded Kopia
-        if: matrix.platform == 'mac' && vars.SEKVONA_DEVELOPER_ID_SHA1 == ''
-        run: yarn workspace @multizen/desktop prepare:kopia --arch=${{ matrix.arch }}
       - name: Compile desktop
-        if: matrix.platform != 'mac' || vars.SEKVONA_DEVELOPER_ID_SHA1 == ''
+        if: matrix.platform != 'mac'
         run: yarn workspace @multizen/desktop exec electron-vite build
       - run: node apps/desktop/scripts/strip-workspace-symlinks.cjs
-        if: matrix.platform != 'mac' || vars.SEKVONA_DEVELOPER_ID_SHA1 == ''
+        if: matrix.platform != 'mac'
       - name: Package without publishing
-        if: matrix.platform != 'mac' || vars.SEKVONA_DEVELOPER_ID_SHA1 == ''
+        if: matrix.platform != 'mac'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: yarn workspace @multizen/desktop exec electron-builder --${{ matrix.platform }} --${{ matrix.arch }} --publish never
       - uses: actions/upload-artifact@v4
-        if: matrix.platform == 'mac' && vars.SEKVONA_DEVELOPER_ID_SHA1 != ''
+        if: matrix.platform == 'mac'
         with:
           name: release-mac-${{ matrix.arch }}
           path: |
@@ -177,7 +172,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
-        if: matrix.platform != 'mac' || vars.SEKVONA_DEVELOPER_ID_SHA1 == ''
+        if: matrix.platform != 'mac'
         with:
           name: release-${{ matrix.platform }}-${{ matrix.arch }}
           path: |
@@ -232,18 +227,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-          MAC_SIGNING_IDENTITY: ${{ vars.SEKVONA_DEVELOPER_ID_SHA1 }}
         run: |
           bash scripts/release-notes.sh "$RELEASE_TAG" > release-notes.md
           cat >> release-notes.md <<'NOTES'
 
           This fork includes Cloud Sync, MCP gateway/OAuth, and credential backups.
           NOTES
-          if [ -n "$MAC_SIGNING_IDENTITY" ]; then
-            echo 'macOS: install the Developer ID signed DMG for your architecture once. Later GitHub updates install in-app.' >> release-notes.md
-          else
-            echo 'macOS: this ad-hoc build checks for updates and links to the matching DMG.' >> release-notes.md
-          fi
+          echo 'macOS: install the signed and notarized DMG for your architecture once. Sekvona then downloads updates from GitHub Releases and installs them on quit or restart.' >> release-notes.md
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
           else
