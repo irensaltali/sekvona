@@ -1229,8 +1229,11 @@ async function backfillProxyCountries(): Promise<void> {
   }
 }
 
+let quitStarted = false;
 app.on("before-quit", async (e) => {
   e.preventDefault();
+  if (quitStarted) return;
+  quitStarted = true;
   try {
     if (credentialSyncTimer) clearInterval(credentialSyncTimer);
     await syncController?.prepareToQuit();
