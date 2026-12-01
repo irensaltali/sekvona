@@ -1229,11 +1229,12 @@ async function backfillProxyCountries(): Promise<void> {
   }
 }
 
-let quitStarted = false;
+let quitState: "running" | "cleaning" | "ready" = "running";
 app.on("before-quit", async (e) => {
+  if (quitState === "ready") return;
   e.preventDefault();
-  if (quitStarted) return;
-  quitStarted = true;
+  if (quitState === "cleaning") return;
+  quitState = "cleaning";
   try {
     if (credentialSyncTimer) clearInterval(credentialSyncTimer);
     await syncController?.prepareToQuit();
@@ -1244,6 +1245,8 @@ app.on("before-quit", async (e) => {
     await httpTransport?.stop();
     profileManager?.close();
   } finally {
-    app.exit(0);
+    // Complete Electron's normal quit sequence so staged updates can install.
+    quitState = "ready";
+    app.quit();
   }
 });
