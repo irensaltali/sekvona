@@ -29,11 +29,7 @@ The result: your AI agent in Cursor or Claude Desktop can complete real authenti
 
 Download the architecture-matched DMG from [this fork's releases](https://github.com/irensaltali/sekvona/releases/latest), then drag Sekvona into Applications. This fork includes Cloud Sync and the MCP gateway. Use this repository’s builds; upstream installers do not include the fork additions.
 
-Older Mac builds use ad-hoc signing. If macOS blocks the downloaded app, run:
-
-```sh
-xattr -cr /Applications/Sekvona.app
-```
+If you have an older ad-hoc build, install the first Developer ID signed DMG manually. Subsequent GitHub updates download automatically when automatic updates are enabled and install when you quit Sekvona.
 
 ### Linux
 
@@ -268,7 +264,7 @@ The job builds the committed HEAD for Apple Silicon and Intel. It signs the app 
 
 The **macOS local release** GitHub Actions workflow runs on the dedicated Mac mini runner `sekvona-macos-release`. Desktop changes merged to `development` build a Mac App Store package for Apple Silicon on macOS 12 or later and upload it to the Seknova TestFlight record (`com.irensaltali.seknova`). The runner uses the ASC profile `irensaltali_key` and the local signing material in `~/.asc/sekvona-testflight/`. GitHub Actions retains Apple upload receipts.
 
-The workflow also provides a manual `direct` channel for signed Apple Silicon and Intel DMG/ZIP artifacts. Set the repository variable `SEKVONA_DEVELOPER_ID_SHA1` to the Developer ID Application identity installed on the Mac mini before running that channel.
+The workflow also provides a manual `direct` channel for signed Apple Silicon and Intel DMG/ZIP artifacts. The GitHub release and the direct channel both use the team's Developer ID Application identity on the Mac mini. When multiple valid identities match, select one with the repository variable `SEKVONA_DEVELOPER_ID_SHA1`.
 
 Preserve fork features when incorporating upstream: fetch `upstream`, merge its `master` into this fork's `main`, resolve conflicts, and run the test suite. Do not reset `main` to upstream or change the fork's update destination.
 

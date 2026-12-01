@@ -32,11 +32,13 @@ exports.default = function afterSign({ electronPlatformName, appOutDir, packager
   const run = (command, args) => execFileSync(command, args, { stdio: "inherit" });
   try {
     run("codesign", ["--verify", "--deep", "--strict", app]);
+    // Require this team's Developer ID Application certificate on the outer app.
+    run("codesign", ["--verify", "-R", '=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "R69D8UY83Z"', app]);
     run("ditto", ["-c", "-k", "--keepParent", app, archive]);
-    run("asc", ["notarization", "submit", "--file", archive, "--wait"]);
+    run("asc", ["--profile", "irensaltali_key", "notarization", "submit", "--file", archive, "--wait"]);
     // Staple the app before electron-builder creates the final ZIP and DMG.
-    run("asc", ["notarization", "staple", "--file", app, "--confirm"]);
-    run("asc", ["notarization", "validate", "--file", app]);
+    run("asc", ["--profile", "irensaltali_key", "notarization", "staple", "--file", app, "--confirm"]);
+    run("asc", ["--profile", "irensaltali_key", "notarization", "validate", "--file", app]);
     run("spctl", ["--assess", "--type", "execute", app]);
   } finally {
     rmSync(staging, { recursive: true, force: true });

@@ -41,9 +41,16 @@ builder_config=(--publish never)
 if [[ "${SEKVONA_MAC_RELEASE:-0}" == 1 ]]; then
   command -v asc >/dev/null || { echo "error: asc is required for notarization" >&2; exit 1; }
   identity="${CSC_NAME:-}"
+  # A configured fingerprint selects between certificates during rotation.
+  if [[ -z "$identity" ]]; then
+    identity="$(security find-identity -v -p codesigning | awk '
+      /"Developer ID Application: .*\(R69D8UY83Z\)"/ { count++; fingerprint = $2 }
+      END { if (count == 1) print fingerprint }
+    ')"
+  fi
   if [[ ! "$identity" =~ ^[[:xdigit:]]{40}$ ]] ||
     ! security find-identity -v -p codesigning | awk -v id="$identity" '
-      toupper($2) == toupper(id) && /"Developer ID Application:/ { found = 1 }
+      toupper($2) == toupper(id) && /"Developer ID Application: .*\(R69D8UY83Z\)"/ { found = 1 }
       END { exit !found }
     '; then
     echo "error: set CSC_NAME to the SHA-1 of a Developer ID Application identity in the local Keychain" >&2
@@ -51,7 +58,7 @@ if [[ "${SEKVONA_MAC_RELEASE:-0}" == 1 ]]; then
   fi
   identity="$(printf '%s' "$identity" | tr '[:lower:]' '[:upper:]')"
   export CSC_NAME="$identity"
-  asc notarization list --limit 1 >/dev/null
+  asc --profile irensaltali_key notarization list --limit 1 >/dev/null
   export SEKVONA_MAC_RELEASE_ARCH="$ARCH"
   builder_config+=(--config.mac.identity="$identity" --config.mac.hardenedRuntime=true --config.forceCodeSigning=true
     --config.extraMetadata.sekvonaSignedMacUpdates=true)
@@ -107,9 +114,9 @@ if [[ "${SEKVONA_MAC_RELEASE:-0}" == 1 ]]; then
   test -f "$dmg"
   test -f "$RELEASE_DIR/$ZIP_NAME"
   codesign --force --sign "$identity" --timestamp "$dmg"
-  asc notarization submit --file "$dmg" --wait
-  asc notarization staple --file "$dmg" --confirm
-  asc notarization validate --file "$dmg"
+  asc --profile irensaltali_key notarization submit --file "$dmg" --wait
+  asc --profile irensaltali_key notarization staple --file "$dmg" --confirm
+  asc --profile irensaltali_key notarization validate --file "$dmg"
   spctl --assess --type open --context context:primary-signature "$dmg"
 fi
 
