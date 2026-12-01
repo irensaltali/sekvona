@@ -1,5 +1,5 @@
 import { BRAND } from "./brand";
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, powerMonitor, safeStorage, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, shell } from "electron";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
@@ -203,6 +203,17 @@ app.setAboutPanelOptions({
 
 app.whenReady().then(async () => {
   app.setName(BRAND.name);
+  if (process.platform === "darwin") {
+    // Electron builds its default menu before ready, using the legacy
+    // name needed by Safe Storage during startup.
+    const menu = Menu.getApplicationMenu();
+    if (menu) {
+      for (const item of menu.items[0]?.submenu?.items ?? []) {
+        item.label = item.label.replaceAll(BRAND.compatibility.storageName, BRAND.name);
+      }
+      Menu.setApplicationMenu(menu);
+    }
+  }
   // macOS: explicitly set the dock icon. In packaged .app bundles macOS
   // picks the .icns automatically, but in dev (running ./node_modules/.bin/electron)
   // the dock shows the generic Electron icon unless we override it here.
