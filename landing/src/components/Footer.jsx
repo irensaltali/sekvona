@@ -2,7 +2,7 @@ export default function Footer() {
   return (
     <footer>
       <div className="inner">
-        <span>© 2025 Seknova</span>
+        <span>© 2025 Sekvona</span>
         <span className="sep">·</span>
         <a href="https://github.com/irensaltali/sekvona/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
         <span className="sep">·</span>
