@@ -22,14 +22,14 @@ export default function Compare() {
     <section id="compare" className="compare-section">
       <div className="inner">
         <p className="section-eyebrow">Compare</p>
-        <h2 className="section-h2">Why Seknova?</h2>
+        <h2 className="section-h2">Why Sekvona?</h2>
         <p className="section-sub">The only self-hosted solution that pairs native MCP with C++-level anti-detect and persistent login.</p>
         <div className="compare-table-wrap">
           <table className="compare-table">
             <thead>
               <tr>
                 <th></th>
-                <th className="col-seknova">Seknova</th>
+                <th className="col-seknova">Sekvona</th>
                 <th>Browserbase / Hyperbrowser</th>
                 <th>GoLogin / AdsPower</th>
               </tr>
