@@ -2,7 +2,7 @@ import { BRAND } from "./brand";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, shell } from "electron";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { migrateVault, needsLegacyVault, sealEntries } from "./sync/vaultMigration.ts";
@@ -213,13 +213,25 @@ app.setAboutPanelOptions({
 app.whenReady().then(async () => {
   if (sealOnly) {
     // An isolated copy of this executable only encrypts supplied data. It cannot export the legacy vault.
+    let failure = 2;
     try {
-      const entries = sealEntries(JSON.parse(readFileSync(0, "utf8")),
+      process.stdin.setEncoding("utf8");
+      let input = "";
+      for await (const chunk of process.stdin) {
+        input += chunk;
+        if (input.length > 32 * 1024 * 1024) throw new Error("Migration input too large");
+      }
+      const plain: unknown = JSON.parse(input);
+      failure = 3;
+      const entries = sealEntries(plain,
         value => safeStorage.encryptString(value), bytes => safeStorage.decryptString(bytes));
-      writeFileSync(1, JSON.stringify(entries));
+      failure = 4;
+      await new Promise<void>((resolve, reject) => {
+        process.stdout.write(JSON.stringify(entries), error => error ? reject(error) : resolve());
+      });
       app.exit(0);
     } catch {
-      app.exit(1);
+      app.exit(failure);
     }
     return;
   }
@@ -252,7 +264,16 @@ app.whenReady().then(async () => {
           new Promise((resolve, reject) => {
             const child = execFile(process.execPath, [...args, "--" + sealSwitch, "--user-data-dir=" + isolatedDir],
               { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
-                if (error) return reject(new Error("Migration helper failed"));
+                if (error) {
+                  const failures: Record<string, string> = {
+                    "2": "reading the migration input",
+                    "3": "encrypting with Sekvona Safe Storage",
+                    "4": "returning the encrypted vault",
+                  };
+                  stage = failures[String(error.code)] ?? "starting the migration helper";
+                  reject(new Error("Migration helper failed"));
+                  return;
+                }
                 try {
                   resolve(JSON.parse(stdout));
                 } catch {
