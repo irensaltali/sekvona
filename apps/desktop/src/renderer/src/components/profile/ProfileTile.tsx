@@ -1,3 +1,4 @@
+import { BRAND } from "../../../../main/brand";
 import { useEffect, useRef, useState, type JSX } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, MoreHorizontal, Pencil, Play, RefreshCw, Square, Zap } from "lucide-react";
@@ -361,7 +362,7 @@ function ContextLine({ profile }: { profile: TileData }): JSX.Element | null {
       >
         <Zap size={12} className="text-purple-400" />
         <span className="mono text-[11px] text-purple-200 truncate flex-1">
-          <span className="text-purple-400">multizen.</span>
+          <span className="text-purple-400">{BRAND.slug}.</span>
           {profile.lastTool ?? "…"}
         </span>
         {profile.lastDuration && (

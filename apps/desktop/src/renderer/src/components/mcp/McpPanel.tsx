@@ -1,3 +1,4 @@
+import { BRAND } from "../../../../main/brand";
 import { useMemo, useState, type JSX } from "react";
 import { Check, Copy, Plug, Sparkles, Terminal } from "lucide-react";
 import type { ActivityEvent, ProfileSummary } from "../../types";
@@ -145,7 +146,7 @@ function ConnectCard({
         `   - Stdio-only clients (Claude Desktop, no url field) bridge via mcp-remote (needs Node.js):  {"mcpServers":{"multizen":{"command":"npx","args":["mcp-remote","${httpUrl}","--header","Authorization: Bearer ${bearer}"]}}}`,
         "3. Merge it into the existing config without overwriting other servers, then tell me to restart/reload the client.",
         "",
-        'Once connected, every Sekvona tool is prefixed "multizen." — I\'ll launch a profile in Sekvona and you can drive it.',
+        'Once connected, use the tools exposed by the configured MCP server. I\'ll launch a profile in Sekvona and you can drive it.',
       ].join("\n"),
     [httpUrl, sseUrl, bearer],
   );
@@ -423,7 +424,7 @@ function PageRow({
       <div className="flex-1 min-w-0">
         <div className="flex items-baseline gap-2">
           <code className="mono text-[12px] font-semibold text-slate-100">
-            <span className="text-purple-400">multizen.</span>
+            <span className="text-purple-400">{BRAND.slug}.</span>
             {event.tool}
           </code>
           <span className="ml-auto mono text-[10px] text-slate-500">

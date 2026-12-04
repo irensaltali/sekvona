@@ -1,3 +1,4 @@
+import { BRAND } from "../../../../main/brand";
 import { useMemo, type JSX } from "react";
 import { Activity as ActivityIcon, ChevronUp, ChevronDown } from "lucide-react";
 import type { ActivityEvent, ProfileSummary } from "../../types";
@@ -120,7 +121,7 @@ function Row({ event, profile }: { event: ActivityEvent; profile?: ProfileSummar
     >
       <div className="mono text-[11px] text-slate-500">{formatTime(event.timestamp)}</div>
       <div className="mono text-[12px] text-slate-300 truncate">
-        <span className="text-purple-400">multizen.</span>
+        <span className="text-purple-400">{BRAND.slug}.</span>
         {event.tool}
       </div>
       <div className="flex flex-col gap-[2px] min-w-0">
