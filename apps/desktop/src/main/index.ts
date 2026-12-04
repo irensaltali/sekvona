@@ -2,7 +2,10 @@ import { BRAND } from "./brand";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, shell } from "electron";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { migrateVault, needsLegacyVault, sealEntries } from "./sync/vaultMigration.ts";
 import {
   ProfileManager,
   exportProfile,
@@ -191,29 +194,78 @@ function createWindow(): void {
   });
 }
 
-// Electron captures this name for Safe Storage before ready. Keep existing
-// Keychain credentials and profile data accessible across the display rename.
-app.setName(BRAND.compatibility.storageName);
-app.setPath("userData", app.commandLine.getSwitchValue("user-data-dir") ||
-  join(app.getPath("appData"), BRAND.compatibility.storageName));
+// Keep the profile directory stable. macOS Keychain naming is independent of this path.
+const userDataDir = app.commandLine.getSwitchValue("user-data-dir") ||
+  join(app.getPath("appData"), BRAND.compatibility.storageName);
+app.setPath("userData", userDataDir);
+const legacyVault = join(userDataDir, "data", "sync", "credentials.vault");
+const isMac = process.platform === "darwin";
+const vaultPath = isMac ? join(userDataDir, "data", "sync", "sekvona-credentials.vault") : legacyVault;
+const sealSwitch = "sekvona-seal-migration";
+const sealOnly = isMac && app.getVersion() === "0.5.5" && app.commandLine.hasSwitch(sealSwitch);
+const migrate = !sealOnly && needsLegacyVault(process.platform, app.getVersion(), existsSync(legacyVault), existsSync(vaultPath));
+app.setName(isMac && !migrate ? BRAND.name : BRAND.compatibility.storageName);
 app.setAboutPanelOptions({
   applicationName: BRAND.name,
   applicationVersion: app.getVersion(),
 });
 
 app.whenReady().then(async () => {
-  app.setName(BRAND.name);
-  if (process.platform === "darwin") {
-    // Electron builds its default menu before ready, using the legacy
-    // name needed by Safe Storage during startup.
-    const menu = Menu.getApplicationMenu();
-    if (menu) {
-      for (const item of menu.items[0]?.submenu?.items ?? []) {
-        item.label = item.label.replaceAll(BRAND.compatibility.storageName, BRAND.name);
-      }
-      Menu.setApplicationMenu(menu);
+  if (sealOnly) {
+    // An isolated copy of this executable only encrypts supplied data. It cannot export the legacy vault.
+    try {
+      const entries = sealEntries(JSON.parse(readFileSync(0, "utf8")),
+        value => safeStorage.encryptString(value), bytes => safeStorage.decryptString(bytes));
+      writeFileSync(1, JSON.stringify(entries));
+      app.exit(0);
+    } catch {
+      app.exit(1);
     }
+    return;
   }
+  if (isMac) {
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { label: BRAND.name, submenu: [
+        { role: "about", label: `About ${BRAND.name}` },
+        { type: "separator" }, { role: "services" }, { type: "separator" },
+        { role: "hide", label: `Hide ${BRAND.name}` },
+        { role: "hideOthers" }, { role: "unhide" }, { type: "separator" },
+        { role: "quit", label: `Quit ${BRAND.name}` },
+      ] },
+      { role: "fileMenu" }, { role: "editMenu" }, { role: "viewMenu" },
+      { role: "windowMenu" }, { role: "help" },
+    ]));
+  }
+  if (migrate) {
+    if (!app.requestSingleInstanceLock()) {
+      app.exit(0);
+      return;
+    }
+    const isolatedDir = mkdtempSync(join(tmpdir(), "sekvona-vault-"));
+    try {
+      migrateVault(legacyVault, vaultPath, bytes => safeStorage.decryptString(bytes), plain => {
+        const args = process.defaultApp ? [app.getAppPath()] : [];
+        // Electron selects one Keychain service per process, before ready.
+        // Only anonymous pipes carry plaintext, and only ciphertext comes back.
+        const result = spawnSync(process.execPath, [...args, "--" + sealSwitch, "--user-data-dir=" + isolatedDir], {
+          input: JSON.stringify(plain), encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
+          maxBuffer: 32 * 1024 * 1024,
+        });
+        if (result.error || result.status !== 0) throw new Error("Migration helper failed");
+        return JSON.parse(result.stdout);
+      });
+    } catch {
+      dialog.showErrorBox("Sekvona credential migration", "Your original vault has been preserved. Reopen Sekvona and allow Keychain access to retry.");
+      app.exit(1);
+      return;
+    } finally {
+      rmSync(isolatedDir, { recursive: true, force: true });
+    }
+    app.relaunch();
+    app.exit(0);
+    return;
+  }
+  app.setName(BRAND.name);
   // macOS: explicitly set the dock icon. In packaged .app bundles macOS
   // picks the .icns automatically, but in dev (running ./node_modules/.bin/electron)
   // the dock shows the generic Electron icon unless we override it here.
@@ -427,7 +479,7 @@ app.whenReady().then(async () => {
   let secureVault: SafeStorageCredentialVault | null = null;
   try {
     secureVault = new SafeStorageCredentialVault(
-      join(dataRoot, "sync", "credentials.vault"),
+      vaultPath,
       safeStorage,
     );
   } catch (e) {
