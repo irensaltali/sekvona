@@ -90,7 +90,7 @@ test("installing into a missing file produces a valid, self-delimiting block", (
   });
   assert.equal(
     out,
-    `# >>> multizen:zabit — managed by MultiZen, do not edit inside this block
+    `# >>> sekvona:zabit — managed by Sekvona, do not edit inside this block
 [mcp_servers.m_zabit_docs]
 url = "${BASE}/mcp/proxies/zabit/docs"
 bearer_token_env_var = "MULTIZEN_PROJECT_ZABIT_A1B2C3_TOKEN"
@@ -98,7 +98,7 @@ bearer_token_env_var = "MULTIZEN_PROJECT_ZABIT_A1B2C3_TOKEN"
 [mcp_servers.m_zabit_browser]
 url = "${BASE}/mcp/projects/zabit/browser"
 
-# <<< multizen:zabit
+# <<< sekvona:zabit
 `,
   );
   // And it parses as real TOML with the expected tables.
@@ -170,6 +170,13 @@ test("re-rendering an installed document is byte-identical (idempotent)", () => 
   assert.equal(twice, once);
 });
 
+test("refreshing an existing legacy block migrates its markers in place", () => {
+  const desired = [proxy("p", "s")];
+  const current = render({ projectId: "p", current: EXISTING, desired });
+  const legacy = current.replaceAll("sekvona:p", "multizen:p").replace("managed by Sekvona", "managed by MultiZen");
+  assert.equal(render({ projectId: "p", current: legacy, desired, ownedKeys: ["m_p_s"] }), current);
+});
+
 test("an update replaces the block in place without moving it", () => {
   const withTrailing = `${EXISTING}\n# a trailing comment the user added\n`;
   const first = render({
@@ -211,8 +218,8 @@ test("two projects keep independent blocks in one file", () => {
     "m_alpha_s",
     "m_beta_s",
   ]);
-  assert.equal(doc.includes("# >>> multizen:alpha"), true);
-  assert.equal(doc.includes("# >>> multizen:beta"), true);
+  assert.equal(doc.includes("# >>> sekvona:alpha"), true);
+  assert.equal(doc.includes("# >>> sekvona:beta"), true);
 
   // Removing alpha leaves beta's block and the user's content intact.
   const afterAlpha = render({
@@ -227,7 +234,7 @@ test("two projects keep independent blocks in one file", () => {
     "figma",
     "m_beta_s",
   ]);
-  assert.equal(afterAlpha.includes("multizen:alpha"), false, "alpha's markers are gone");
+  assert.equal(afterAlpha.includes("sekvona:alpha"), false, "alpha's markers are gone");
   assert.equal(afterAlpha.includes("# My Codex configuration"), true);
 });
 
@@ -245,7 +252,7 @@ test("a full uninstall removes the block and restores the user's document", () =
     desired: [],
     ownedKeys: ["m_p_a", "m_p_browser"],
   });
-  assert.equal(uninstalled.includes("multizen"), false, "no MultiZen trace remains");
+  assert.equal(uninstalled.includes("# >>> sekvona:"), false, "project marker removed");
   assert.deepEqual(Object.keys(servers(uninstalled)).sort(), ["context7", "figma"]);
   assert.equal(uninstalled.includes('model = "gpt-5"'), true);
   assert.doesNotThrow(() => tomlParse(uninstalled));

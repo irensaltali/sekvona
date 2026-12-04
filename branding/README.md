@@ -14,7 +14,7 @@ Native macOS ICNS and PNG sizes from 16 to 1024 pixels are generated from `mark.
 
 ## Compatibility
 
-The display name is Sekvona. The production bundle ID stays `com.multizen.desktop`. Existing profiles, settings, and credentials continue to use the `MultiZen` data directory and Safe Storage namespace. Electron receives the legacy name before ready, then the display name after ready. An explicit `--user-data-dir` selects an isolated test directory.
+The display name is Sekvona. The production bundle ID stays `com.multizen.desktop`. The profile and settings directory stays in place. On macOS, 0.5.5 migrates the legacy credential vault into a separate file encrypted with Sekvona Safe Storage, verifies every entry, and relaunches. It keeps the original encrypted vault as a recovery copy. Versions from 0.5.6 onward use only Sekvona Safe Storage. Open 0.5.5 once before upgrading a Mac that has legacy credentials. An explicit `--user-data-dir` selects an isolated test directory.
 
 Internal `@multizen/*` package names, IPC channels, cloud object paths, archive extensions and managed agent configuration markers remain stable. These are persistence contracts, not user-facing branding. Cloud Sync, MCP gateway, OAuth and credential backups remain part of the fork and regression suite.
 
