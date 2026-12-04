@@ -43,7 +43,7 @@ case "${1:-}" in
       --config.mas.provisioningProfile="$report/Seknova.provisionprofile"
 
     app="apps/desktop/release/mas-arm64/Sekvona.app"
-    pkg="apps/desktop/release/mas-arm64/Seknova-TestFlight-$version-arm64.pkg"
+    pkg="apps/desktop/release/mas-arm64/Sekvona-TestFlight-$version-arm64.pkg"
     codesign --verify --deep --strict "$app"
     pkgutil --check-signature "$pkg" | tee "$report/package-signature.txt"
     grep -F "($team_id)" "$report/package-signature.txt" >/dev/null
