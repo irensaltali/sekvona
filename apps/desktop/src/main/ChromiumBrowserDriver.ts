@@ -1,4 +1,5 @@
 import { app } from "electron";
+import { BRAND } from "./brand";
 import { spawn, execFile, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -1435,7 +1436,7 @@ async function ensureSessionRestore(dataDir: string): Promise<void> {
 
   await fsp.mkdir(join(dataDir, "Default"), { recursive: true });
   // Atomic-ish write: write to .tmp then rename.
-  const tmpPath = `${prefsPath}.multizen.tmp`;
+  const tmpPath = `${prefsPath}.${BRAND.slug}.tmp`;
   await fsp.writeFile(tmpPath, JSON.stringify(prefs));
   await fsp.rename(tmpPath, prefsPath);
 }

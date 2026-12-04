@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, renameSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -42,6 +42,13 @@ test('rejects an installer with an obsolete product name', t => {
   const { input, output } = fixture(t);
   writeFileSync(join(input, 'release-mac-arm64/MultiZen-mac-arm64.dmg'), 'duplicate');
   assert.throws(() => collectRelease(input, output, '0.4.3'), /Unexpected release asset name/);
+});
+test('explains the required casing when a builder emits a lowercase product name', t => {
+  const { input, output } = fixture(t);
+  const dir = join(input, 'release-mac-arm64');
+  renameSync(join(dir, 'Sekvona-mac-arm64.dmg'), join(dir, 'sekvona-mac-arm64.dmg'));
+  assert.throws(() => collectRelease(input, output, '0.4.3'),
+    /sekvona-mac-arm64\.dmg.*Sekvona-.*electron-builder/);
 });
 test('refuses a mismatched version', t => {
   const { input, output } = fixture(t);

@@ -25,7 +25,9 @@ export function collectRelease(input, output, version) {
         merged.files.push(...feed.files);
         feeds.set(name, merged);
       } else if (/\.(dmg|zip|exe|AppImage|blockmap)$/.test(name)) {
-        if (!name.startsWith(`${brand.name}-`)) throw new Error(`Unexpected release asset name: ${name}`);
+        if (!name.startsWith(`${brand.name}-`)) {
+          throw new Error(`Unexpected release asset name: ${name}. Expected the case-sensitive prefix "${brand.name}-". Check electron-builder productName and artifactName against branding/brand.json.`);
+        }
         if (assets.has(name)) throw new Error(`Duplicate release asset: ${name}`);
         copyFileSync(path, join(output, name));
         assets.add(name);
