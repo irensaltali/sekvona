@@ -3,7 +3,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, s
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { migrateVault, needsLegacyVault, sealEntries } from "./sync/vaultMigration.ts";
 import {
@@ -241,25 +241,39 @@ app.whenReady().then(async () => {
       app.exit(0);
       return;
     }
-    const isolatedDir = mkdtempSync(join(tmpdir(), "sekvona-vault-"));
+    let stage = "preparing migration";
     try {
-      migrateVault(legacyVault, vaultPath, bytes => safeStorage.decryptString(bytes), plain => {
+      const isolatedDir = mkdtempSync(join(tmpdir(), "sekvona-vault-"));
+      try {
         const args = process.defaultApp ? [app.getAppPath()] : [];
-        // Electron selects one Keychain service per process, before ready.
-        // Only anonymous pipes carry plaintext, and only ciphertext comes back.
-        const result = spawnSync(process.execPath, [...args, "--" + sealSwitch, "--user-data-dir=" + isolatedDir], {
-          input: JSON.stringify(plain), encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-          maxBuffer: 32 * 1024 * 1024,
-        });
-        if (result.error || result.status !== 0) throw new Error("Migration helper failed");
-        return JSON.parse(result.stdout);
-      });
+        // Only anonymous pipes carry plaintext. Keep the parent responsive
+        // while macOS handles Keychain authorization for the helper.
+        await migrateVault(legacyVault, vaultPath, bytes => safeStorage.decryptString(bytes), plain =>
+          new Promise((resolve, reject) => {
+            const child = execFile(process.execPath, [...args, "--" + sealSwitch, "--user-data-dir=" + isolatedDir],
+              { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
+                if (error) return reject(new Error("Migration helper failed"));
+                try {
+                  resolve(JSON.parse(stdout));
+                } catch {
+                  reject(new Error("Invalid migration helper output"));
+                }
+              });
+            child.stdin?.on("error", reject);
+            child.stdin?.end(JSON.stringify(plain));
+          }), currentStage => { stage = currentStage; });
+      } finally {
+        rmSync(isolatedDir, { recursive: true, force: true });
+      }
     } catch {
-      dialog.showErrorBox("Sekvona credential migration", "Your original vault has been preserved. Reopen Sekvona and allow Keychain access to retry.");
+      await dialog.showMessageBox({
+        type: "error",
+        title: "Sekvona credential migration",
+        message: `Sekvona stopped while ${stage}.`,
+        detail: "Your original vault is still available. Reopen Sekvona to retry.",
+      });
       app.exit(1);
       return;
-    } finally {
-      rmSync(isolatedDir, { recursive: true, force: true });
     }
     app.relaunch();
     app.exit(0);
