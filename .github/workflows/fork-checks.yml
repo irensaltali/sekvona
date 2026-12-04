@@ -1,8 +1,6 @@
 name: Fork compatibility
 on:
   pull_request:
-  push:
-    branches: [main, development, 'feature/**']
 permissions:
   contents: read
 jobs:
