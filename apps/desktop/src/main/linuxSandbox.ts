@@ -308,7 +308,7 @@ export async function runInstall(attachPath: string): Promise<SetupResult> {
       });
       p.on("close", (code) => {
         if (code === 0) return finish({ ok: true });
-        if (stderr.trim()) console.warn(`[multizen] apparmor install: ${stderr.trim()}`);
+        if (stderr.trim()) console.warn(`[sekvona] apparmor install: ${stderr.trim()}`);
         finish({ ok: false, reason: mapSetupExit(code) });
       });
       p.stdin.on("error", () => finish({ ok: false, reason: "failed" }));

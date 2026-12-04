@@ -5,7 +5,7 @@
   <p>Independent browser workspaces, encrypted Cloud Sync, and an MCP gateway.</p>
 </div>
 
-Sekvona is the new name for this fork of MultiZen. Existing installations keep their profiles and settings. Releases preceding the rename use the MultiZen name.
+Existing installations keep their profiles and settings.
 
 ![Sekvona desktop app showing six demo browser profiles](landing/src/assets/sekvona-profiles-demo.webp)
 
@@ -15,7 +15,7 @@ Branch from `development` using `feature/<description>`. Open feature PRs agains
 
 ## Upstream updates without losing our features
 
-[Brand and integration guide](branding/README.md). Original MultiZen improvements are merged into an isolated review branch. Conflicts, edits to fork-owned code, or failing compatibility tests stop the integration. Nothing automatically merges into main or publishes a release.
+[Brand and integration guide](branding/README.md). Upstream improvements are merged into an isolated review branch. Conflicts, edits to fork-owned code, or failing compatibility tests stop the integration. Nothing automatically merges into main or publishes a release.
 
 ## What it is
 
@@ -109,7 +109,7 @@ a coding agent if you'd rather not edit config files by hand.
 **Codex CLI** (`~/.codex/config.toml`) — connects to Streamable HTTP directly:
 
 ```toml
-[mcp_servers.multizen]
+[mcp_servers.sekvona]
 url = "http://127.0.0.1:7777/mcp"
 http_headers = { Authorization = "Bearer <token>" }
 ```
@@ -119,7 +119,7 @@ http_headers = { Authorization = "Bearer <token>" }
 ```json
 {
   "mcpServers": {
-    "multizen": {
+    "sekvona": {
       "url": "http://127.0.0.1:7777/mcp",
       "headers": { "Authorization": "Bearer <token>" }
     }
@@ -134,7 +134,7 @@ http_headers = { Authorization = "Bearer <token>" }
 ```json
 {
   "mcpServers": {
-    "multizen": {
+    "sekvona": {
       "command": "npx",
       "args": ["mcp-remote", "http://127.0.0.1:7777/mcp", "--header", "Authorization: Bearer <token>"]
     }
@@ -232,7 +232,7 @@ configured but not yet listening.
 
 ```sh
 git clone https://github.com/irensaltali/sekvona
-cd multizen-browser
+cd sekvona
 yarn install
 yarn dev            # launch the desktop app in dev mode
 yarn mcp:dev        # run the MCP server standalone for testing

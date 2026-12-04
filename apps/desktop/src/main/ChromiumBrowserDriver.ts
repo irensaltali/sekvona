@@ -258,13 +258,13 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
         }
         if (geo.timezone && geo.timezone !== fp.timezone) {
           console.log(
-            `[multizen] aligning fingerprint timezone ${fp.timezone} → ${geo.timezone} (proxy geo)`,
+            `[sekvona] aligning fingerprint timezone ${fp.timezone} → ${geo.timezone} (proxy geo)`,
           );
           fp = { ...fp, timezone: geo.timezone };
         }
       } catch (e) {
         console.warn(
-          "[multizen] proxy IP probe failed; continuing without geo alignment:",
+          "[sekvona] proxy IP probe failed; continuing without geo alignment:",
           (e as Error).message,
         );
       }
@@ -277,7 +277,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     // PID and silently exits (the "socket hang up" the user sees: CDP
     // briefly opens, profile-in-use check fires, process bails).
     await cleanStaleSingletonLocks(browserDataDir).catch((e: unknown) => {
-      console.warn("[multizen] failed to clean Singleton locks:", (e as Error).message);
+      console.warn("[sekvona] failed to clean Singleton locks:", (e as Error).message);
     });
 
     // macOS records app crashes and on next launch shows
@@ -288,7 +288,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     // bundle id, and turn off persistence in user defaults.
     if (process.platform === "darwin") {
       await disableMacOsPersistentStateRestore().catch((e: unknown) => {
-        console.warn("[multizen] persistent-state cleanup skipped:", (e as Error).message);
+        console.warn("[sekvona] persistent-state cleanup skipped:", (e as Error).message);
       });
     }
 
@@ -299,7 +299,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     // Chromium doesn't skip restore or show a crash infobar. Mutated before
     // spawn (Chrome must be off to avoid corrupting the pref file).
     await ensureSessionRestore(browserDataDir).catch((e: unknown) => {
-      console.warn("[multizen] failed to write session restore preference:", (e as Error).message);
+      console.warn("[sekvona] failed to write session restore preference:", (e as Error).message);
     });
 
     // Chromium's --accept-lang flag expects a PLAIN comma-separated list
@@ -320,7 +320,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
         ? (await this.resolveSandboxDecision({ engine, binaryPath: chromiumPath })).noSandbox
         : fallbackNeedsNoSandbox();
     } catch (e) {
-      console.warn("[multizen] sandbox resolver failed; using fallback:", (e as Error).message);
+      console.warn("[sekvona] sandbox resolver failed; using fallback:", (e as Error).message);
       noSandbox = fallbackNeedsNoSandbox();
     }
 
@@ -554,7 +554,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
         // handles running-changed teardown.
         if (code !== 0 && code !== null) {
           process.stderr.write(
-            `[multizen] Chromium pid ${pid} exited code=${code} signal=${signal ?? "-"}\n`,
+            `[sekvona] Chromium pid ${pid} exited code=${code} signal=${signal ?? "-"}\n`,
           );
         }
         signalCrashIfConfirmed();
@@ -587,7 +587,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
         ({ child, session } = await attemptSpawn(noSandbox));
       } catch (e) {
         if (e instanceof SandboxStartupError && !noSandbox) {
-          console.warn("[multizen] sandbox failed to start; relaunching with --no-sandbox");
+          console.warn("[sekvona] sandbox failed to start; relaunching with --no-sandbox");
           // Profile was expected active but isn't — let the host re-offer setup.
           this.onSandboxInactive?.(chromiumPath);
           // The crashed child is dead (attemptSpawn awaited it); clear its stale
@@ -636,7 +636,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
         } catch (e) {
           const msg = (e as Error).message;
           if (!/already in effect/i.test(msg)) {
-            console.error("[multizen] setLocaleOverride (cloakbrowser) failed:", e);
+            console.error("[sekvona] setLocaleOverride (cloakbrowser) failed:", e);
           }
         }
         // Diagnostic: capture what the page actually sees AFTER overrides.
@@ -665,14 +665,14 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
           // Diagnostic only — gated behind MULTIZEN_DEBUG so it doesn't spam the
           // console on every launch (it also fires a few times as the context settles).
           if (value && process.env.MULTIZEN_DEBUG)
-            console.log("[multizen] post-bootstrap probe:", value);
+            console.log("[sekvona] post-bootstrap probe:", value);
         } catch (e) {
           // Non-fatal — diagnostic only.
           void e;
         }
       })
       .catch((e: unknown) => {
-        console.error("[multizen] CDP bootstrap failed:", e);
+        console.error("[sekvona] CDP bootstrap failed:", e);
       });
 
     // Wire the companion's "Add to MultiZen" channel for this profile — scoped
@@ -745,7 +745,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
   async close(profileId: ProfileId): Promise<void> {
     const r = this.running.get(profileId);
     if (!r) return;
-    console.log(`[multizen] close() profile=${profileId} pid=${r.pid}`);
+    console.log(`[sekvona] close() profile=${profileId} pid=${r.pid}`);
     // Signal the terminating phase up front (covers MCP/external callers that
     // don't drive the button's local "Stopping…" state).
     this.emit("running-changed", { kind: "closing", profileId });
@@ -770,7 +770,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
       // anyway so a stuck socket can never strand Stop.
       await withTimeout(stopBridgeForProfile(profileId), 2000);
     } finally {
-      console.log(`[multizen] close() done profile=${profileId} pid=${r.pid} alive=${isPidAlive(r.pid)}`);
+      console.log(`[sekvona] close() done profile=${profileId} pid=${r.pid} alive=${isPidAlive(r.pid)}`);
       this.emit("running-changed", { kind: "closed", profileId, reason: "user-close" });
     }
   }
@@ -1026,14 +1026,14 @@ async function gracefulShutdown(r: RunningProcess): Promise<void> {
   await withTimeout(r.session.close(), 1000);
 
   // 2. SIGTERM by PID (not r.child.kill — don't trust the child flags).
-  console.log(`[multizen] shutdown pid=${pid}: Browser.close didn't exit in 4s → SIGTERM`);
+  console.log(`[sekvona] shutdown pid=${pid}: Browser.close didn't exit in 4s → SIGTERM`);
   killPid(pid, "SIGTERM");
   if (await waitForPidDeath(pid, 2000)) return;
 
   // 3. SIGKILL — the kernel guarantees this. We poll to confirm the process is
   //    genuinely gone before returning, so close() never reports a false
   //    "closed" while Chromium is still on screen.
-  console.log(`[multizen] shutdown pid=${pid}: SIGTERM didn't exit in 2s → SIGKILL`);
+  console.log(`[sekvona] shutdown pid=${pid}: SIGTERM didn't exit in 2s → SIGKILL`);
   killPid(pid, "SIGKILL");
   await waitForPidDeath(pid, 2000);
 }
@@ -1099,7 +1099,7 @@ async function pidsUsingDataDir(dataDir: string): Promise<number[]> {
 async function killBrowsersUsingDataDir(dataDir: string): Promise<void> {
   const pids = await pidsUsingDataDir(dataDir);
   if (pids.length === 0) return;
-  console.log(`[multizen] sweep: SIGKILL ${pids.length} lingering proc(s) for ${dataDir}: ${pids.join(", ")}`);
+  console.log(`[sekvona] sweep: SIGKILL ${pids.length} lingering proc(s) for ${dataDir}: ${pids.join(", ")}`);
   for (const pid of pids) killPid(pid, "SIGKILL");
 }
 
@@ -1340,7 +1340,7 @@ async function cleanStaleSingletonLocks(dataDir: string): Promise<void> {
     if (pid !== null && !isPidAlive(pid)) {
       try {
         await fsp.unlink(path);
-        console.log(`[multizen] cleaned stale ${name} (was → ${target}, pid ${pid} not running)`);
+        console.log(`[sekvona] cleaned stale ${name} (was → ${target}, pid ${pid} not running)`);
       } catch {
         // ignore
       }
@@ -1351,7 +1351,7 @@ async function cleanStaleSingletonLocks(dataDir: string): Promise<void> {
     // no longer exists, remove the symlink even when no PID is encoded.
     if (name === "SingletonSocket" && !existsSync(target)) {
       await fsp.unlink(path).catch(() => {});
-      console.log(`[multizen] cleaned stale ${name} (missing target ${target})`);
+      console.log(`[sekvona] cleaned stale ${name} (missing target ${target})`);
     }
   }
 }
@@ -1384,7 +1384,7 @@ async function unlinkSingletonFiles(
     const path = join(dataDir, name);
     await fsp.unlink(path).catch(() => {});
   }
-  console.log(`[multizen] cleaned stale Singleton files (${reason})`);
+  console.log(`[sekvona] cleaned stale Singleton files (${reason})`);
 }
 
 /**

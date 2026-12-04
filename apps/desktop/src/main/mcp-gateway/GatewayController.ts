@@ -321,7 +321,7 @@ export class GatewayController {
       const first = result.failures[0];
       return fail(
         "cleanup-failed",
-        `MultiZen could not remove its entries from ${first?.agent ?? "an agent"} in ` +
+        `Sekvona could not remove its entries from ${first?.agent ?? "an agent"} in ` +
           `${first?.directory ?? "a directory"}: ${first?.message ?? "unknown error"}. ` +
           `The project was kept so nothing is left orphaned — fix the file and delete again.`,
       );
@@ -701,7 +701,7 @@ export class GatewayController {
     }
   }
 
-  /** Unlink a directory, first removing MultiZen's entries from its files. */
+  /** Unlink a directory, first removing Sekvona's entries from its files. */
   async removeDirectory(
     projectId: string,
     directory: string,
