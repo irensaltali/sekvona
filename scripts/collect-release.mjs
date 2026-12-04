@@ -25,6 +25,9 @@ export function collectRelease(input, output, version) {
         merged.files.push(...feed.files);
         feeds.set(name, merged);
       } else if (/\.(dmg|zip|exe|AppImage|blockmap)$/.test(name)) {
+        if (!name.startsWith(`${brand.name}-`)) {
+          throw new Error(`Unexpected release asset name: ${name}. Expected the case-sensitive prefix "${brand.name}-". Check electron-builder productName and artifactName against branding/brand.json.`);
+        }
         if (assets.has(name)) throw new Error(`Duplicate release asset: ${name}`);
         copyFileSync(path, join(output, name));
         assets.add(name);
@@ -59,16 +62,6 @@ export function collectRelease(input, output, version) {
     }
     if (!feeds.get('latest-mac.yml').files.some(f => f.url === `${brand.name}-mac-${arch}.zip`)) {
       throw new Error(`Missing Mac ${arch} update entry`);
-    }
-  }
-  // v0.4.3 Mac clients use fixed legacy DMG URLs. Keep their upgrade path.
-  for (const arch of ['arm64', 'x64']) {
-    const alias = `${brand.compatibility.legacyArtifactName}-mac-${arch}.dmg`;
-    const canonical = `${brand.name}-mac-${arch}.dmg`;
-    if (alias !== canonical) {
-      if (assets.has(alias)) throw new Error(`Unexpected legacy asset: ${alias}`);
-      copyFileSync(join(output, canonical), join(output, alias));
-      assets.add(alias);
     }
   }
   const sums = [...assets].sort().map(name =>

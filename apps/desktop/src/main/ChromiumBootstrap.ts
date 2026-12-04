@@ -787,7 +787,7 @@ export class ChromiumBootstrap extends EventEmitter {
       return;
     } catch (e) {
       console.warn(
-        `[multizen] codesign basic verify failed for ${appBundle}: ${(e as Error).message} — proceeding (HTTPS + SHA-256 already trusted).`,
+        `[sekvona] codesign basic verify failed for ${appBundle}: ${(e as Error).message} — proceeding (HTTPS + SHA-256 already trusted).`,
       );
     }
   }

@@ -63,7 +63,7 @@ asarUnpack:
   - "node_modules/playwright-core/**/*"
   - "node_modules/camoufox-js/**/*"
 
-# Bundled first-party "companion" extension (injects the "Add to MultiZen"
+# Bundled first-party "companion" extension (injects the "Add to Sekvona"
 # button on Web Store pages). Copied verbatim into <resources>/companion so the
 # driver can pass it to --load-extension for every profile.
 extraResources:
@@ -92,10 +92,10 @@ extraResources:
 # Stable artifact names — no version baked in. The GitHub Releases page
 # still surfaces the version (from package.json) in the release title,
 # but the asset URLs stay predictable:
-#   /releases/latest/download/MultiZen-mac-arm64.dmg
-#   /releases/latest/download/MultiZen-mac-x64.dmg
-#   /releases/latest/download/MultiZen-win-x64.exe
-#   /releases/latest/download/MultiZen-linux-x86_64.AppImage
+#   /releases/latest/download/Sekvona-mac-arm64.dmg
+#   /releases/latest/download/Sekvona-mac-x64.dmg
+#   /releases/latest/download/Sekvona-win-x64.exe
+#   /releases/latest/download/Sekvona-linux-x86_64.AppImage
 #     (electron-builder hardcodes the x86_64 suffix on AppImage,
 #      regardless of artifactName — the landing links to that exact name)
 # This lets the landing page hardcode links that never need updating.
@@ -121,15 +121,29 @@ mac:
   # binary has at least *some* signature — without it, macOS Sequoia
   # shows the scary "is damaged" Gatekeeper dialog with no override.
   # With ad-hoc sig the user can right-click → Open, or run
-  # `xattr -cr /Applications/MultiZen.app` to strip the quarantine bit.
+  # `xattr -cr /Applications/Sekvona.app` to strip the quarantine bit.
   # Both paths are documented in the release notes.
   hardenedRuntime: false
   gatekeeperAssess: false
   notarize: false
   identity: "-"
 
+dmg:
+  background: ../../build/installer.png
+  window:
+    width: 640
+    height: 400
+  iconSize: 88
+  contents:
+    - x: 166
+      y: 230
+    - x: 474
+      y: 230
+      type: link
+      path: /Applications
+
 mas:
-  artifactName: "Seknova-TestFlight-${version}-${arch}.${ext}"
+  artifactName: "Sekvona-TestFlight-${version}-${arch}.${ext}"
   entitlements: scripts/mas/entitlements.plist
   entitlementsInherit: scripts/mas/entitlements-inherit.plist
   hardenedRuntime: false

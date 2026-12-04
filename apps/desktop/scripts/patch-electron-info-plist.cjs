@@ -47,7 +47,7 @@ patched = patched.replace(
 );
 if (patched !== original) {
   fs.writeFileSync(plistPath, patched);
-  console.log(`[multizen] Patched ${path.relative(repoRoot, plistPath)} → ${APP_NAME} / ${APP_ID}`);
+  console.log(`[sekvona] Patched ${path.relative(repoRoot, plistPath)} → ${APP_NAME} / ${APP_ID}`);
 }
 
 // Some macOS versions read names from `Contents/Resources/en.lproj/InfoPlist.strings`
@@ -66,10 +66,10 @@ try {
   const existing = fs.existsSync(stringsPath) ? fs.readFileSync(stringsPath, "utf8") : "";
   if (existing !== content) {
     fs.writeFileSync(stringsPath, content);
-    console.log(`[multizen] Wrote ${path.relative(repoRoot, stringsPath)}`);
+    console.log(`[sekvona] Wrote ${path.relative(repoRoot, stringsPath)}`);
   }
 } catch (e) {
-  console.warn("[multizen] InfoPlist.strings write skipped:", e.message);
+  console.warn("[sekvona] InfoPlist.strings write skipped:", e.message);
 }
 
 const { execFileSync } = require("node:child_process");
@@ -79,7 +79,7 @@ try {
   // Touch the .app so LS notices a change.
   fs.utimesSync(appPath, new Date(), new Date());
   execFileSync(lsregister, ["-f", appPath], { stdio: "ignore" });
-  console.log("[multizen] Refreshed Launch Services cache for", path.basename(appPath));
+  console.log("[sekvona] Refreshed Launch Services cache for", path.basename(appPath));
 } catch (e) {
-  console.warn("[multizen] lsregister refresh skipped:", e.message);
+  console.warn("[sekvona] lsregister refresh skipped:", e.message);
 }

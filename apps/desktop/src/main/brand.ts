@@ -12,7 +12,6 @@ export const BRAND = {
   "compatibility": {
     "appId": "com.multizen.desktop",
     "storageName": "MultiZen",
-    "legacyArtifactName": "MultiZen",
     "ipcNamespace": "multizen"
   },
   "logo": {
