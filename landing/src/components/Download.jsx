@@ -21,7 +21,7 @@ export default function Download() {
     <section id="download" className="download-section">
       <div className="inner">
         <h2 className="download-h2">Ready to give your agents<br /><em>real browsers?</em></h2>
-        <p className="download-sub">Download Seknova for your platform. Free, open source, MIT licensed.</p>
+        <p className="download-sub">Download Sekvona for your platform. Free, open source, MIT licensed.</p>
         <div className="platform-row">
           {platforms.map(p => (
             <a

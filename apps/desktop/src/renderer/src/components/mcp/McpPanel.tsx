@@ -1,3 +1,4 @@
+import { BRAND } from "../../../../main/brand";
 import { useMemo, useState, type JSX } from "react";
 import { Check, Copy, Plug, Sparkles, Terminal } from "lucide-react";
 import type { ActivityEvent, ProfileSummary } from "../../types";
@@ -97,7 +98,7 @@ function ConnectCard({
   const jsonConfig = useMemo(
     () =>
       JSON.stringify(
-        { mcpServers: { multizen: { url: httpUrl, headers: { Authorization: `Bearer ${bearer}` } } } },
+        { mcpServers: { [BRAND.slug]: { url: httpUrl, headers: { Authorization: `Bearer ${bearer}` } } } },
         null,
         2,
       ),
@@ -105,7 +106,7 @@ function ConnectCard({
   );
   const codexConfig = useMemo(
     () =>
-      `[mcp_servers.multizen]\nurl = "${httpUrl}"\nhttp_headers = { Authorization = "Bearer ${bearer}" }`,
+      `[mcp_servers.${BRAND.slug}]\nurl = "${httpUrl}"\nhttp_headers = { Authorization = "Bearer ${bearer}" }`,
     [httpUrl, bearer],
   );
   const stdioConfig = useMemo(
@@ -113,7 +114,7 @@ function ConnectCard({
       JSON.stringify(
         {
           mcpServers: {
-            multizen: {
+            [BRAND.slug]: {
               command: "npx",
               args: ["mcp-remote", httpUrl, "--header", `Authorization: Bearer ${bearer}`],
             },
@@ -139,13 +140,13 @@ function ConnectCard({
         "",
         "Please connect this MCP server to my MCP client:",
         "1. Detect which MCP client I'm using and where its config file lives.",
-        '2. Add a server named "multizen" using the shape that matches my client, INCLUDING the Authorization header:',
-        `   - Codex CLI (~/.codex/config.toml):  [mcp_servers.multizen] with  url = "${httpUrl}"  and  http_headers = { Authorization = "Bearer ${bearer}" }`,
-        `   - JSON URL clients (Cursor, Cline, Continue, VS Code):  {"mcpServers":{"multizen":{"url":"${httpUrl}","headers":{"Authorization":"Bearer ${bearer}"}}}}`,
-        `   - Stdio-only clients (Claude Desktop, no url field) bridge via mcp-remote (needs Node.js):  {"mcpServers":{"multizen":{"command":"npx","args":["mcp-remote","${httpUrl}","--header","Authorization: Bearer ${bearer}"]}}}`,
+        `2. Add a server named "${BRAND.slug}" using the shape that matches my client, INCLUDING the Authorization header:`,
+        `   - Codex CLI (~/.codex/config.toml):  [mcp_servers.${BRAND.slug}] with  url = "${httpUrl}"  and  http_headers = { Authorization = "Bearer ${bearer}" }`,
+        `   - JSON URL clients (Cursor, Cline, Continue, VS Code):  {"mcpServers":{"${BRAND.slug}":{"url":"${httpUrl}","headers":{"Authorization":"Bearer ${bearer}"}}}}`,
+        `   - Stdio-only clients (Claude Desktop, no url field) bridge via mcp-remote (needs Node.js):  {"mcpServers":{"${BRAND.slug}":{"command":"npx","args":["mcp-remote","${httpUrl}","--header","Authorization: Bearer ${bearer}"]}}}`,
         "3. Merge it into the existing config without overwriting other servers, then tell me to restart/reload the client.",
         "",
-        'Once connected, every Sekvona tool is prefixed "multizen." — I\'ll launch a profile in Sekvona and you can drive it.',
+        'Once connected, use the tools exposed by the configured MCP server. I\'ll launch a profile in Sekvona and you can drive it.',
       ].join("\n"),
     [httpUrl, sseUrl, bearer],
   );
@@ -423,7 +424,7 @@ function PageRow({
       <div className="flex-1 min-w-0">
         <div className="flex items-baseline gap-2">
           <code className="mono text-[12px] font-semibold text-slate-100">
-            <span className="text-purple-400">multizen.</span>
+            <span className="text-purple-400">{BRAND.slug}.</span>
             {event.tool}
           </code>
           <span className="ml-auto mono text-[10px] text-slate-500">

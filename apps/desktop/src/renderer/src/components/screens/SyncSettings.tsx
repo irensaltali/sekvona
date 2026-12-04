@@ -253,7 +253,7 @@ export function SyncSettings(): JSX.Element {
           label="Control prefix"
           value={config.controlPrefix}
           onCommit={(v) => void patch({ controlPrefix: v })}
-          placeholder="multizen-control"
+          placeholder="sekvona-control"
         />
         <TextField
           label="Lease TTL (ms)"

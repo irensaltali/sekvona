@@ -10,7 +10,7 @@ const steps = [
   {
     num: '02',
     title: 'Connect your agent',
-    body: 'Copy the bearer token from MCP → Connect. Add Seknova to your Cursor, Claude Desktop, Codex, or Kiro config — or let Projects write the config file automatically.',
+    body: 'Copy the bearer token from MCP → Connect. Add Sekvona to your Cursor, Claude Desktop, Codex, or Kiro config — or let Projects write the config file automatically.',
     arrow: true,
   },
   {

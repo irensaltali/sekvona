@@ -28,7 +28,7 @@
  *     compared. Only a verified write is reported as successful.
  *
  * This module is intentionally stateless about *ownership*. Which entry keys
- * belong to MultiZen is recorded once, per (project, directory, agent), in
+ * belong to Sekvona is recorded once, per (project, directory, agent), in
  * {@link WorkspaceBindingStore}; duplicating that here would create a second
  * source of truth that could drift from the first.
  */
@@ -56,7 +56,7 @@ export type ConfigFileErrorCode =
   | "io"
   /** The existing file could not be parsed (raised by adapters). */
   | "malformed"
-  /** A same-named entry exists that MultiZen does not own (adapters). */
+  /** A same-named entry exists that Sekvona does not own (adapters). */
   | "collision";
 
 export class ConfigFileError extends Error {
@@ -78,7 +78,7 @@ function ioError(err: unknown, what: string): ConfigFileError {
     return new ConfigFileError(
       `permission denied ${what}`,
       "permission",
-      "MultiZen cannot write here. Check the directory's permissions, or choose a different directory.",
+      "Sekvona cannot write here. Check the directory's permissions, or choose a different directory.",
     );
   }
   return new ConfigFileError(`${what} failed: ${(err as Error).message}`, "io");
@@ -171,7 +171,7 @@ async function assertNoSymlinks(
       throw new ConfigFileError(
         `refusing to write through the symlink ${current}`,
         "symlink-refused",
-        "MultiZen will not write through a symlink, because it could redirect the " +
+        "Sekvona will not write through a symlink, because it could redirect the " +
           "write outside your project. Replace it with a real file or directory.",
       );
     }
@@ -277,7 +277,7 @@ export class ConfigFileTransactor {
         throw new ConfigFileError(
           `refusing to read through the symlink ${targetPath}`,
           "symlink-refused",
-          "MultiZen will not write through a symlinked config file. Replace it with a real file.",
+          "Sekvona will not write through a symlinked config file. Replace it with a real file.",
         );
       }
       const content = await fs.readFile(targetPath, "utf8");
@@ -343,7 +343,7 @@ export class ConfigFileTransactor {
         const current = await this.read(targetPath);
         if (current.hash !== before.hash) {
           throw new ConfigFileError(
-            `${path.basename(targetPath)} changed while MultiZen was updating it`,
+            `${path.basename(targetPath)} changed while Sekvona was updating it`,
             "concurrent-modification",
             "The file was modified by you or another tool. Nothing was changed — retry to merge again.",
           );
@@ -364,7 +364,7 @@ export class ConfigFileTransactor {
         throw new ConfigFileError(
           `${path.basename(targetPath)} did not verify after writing`,
           "verify-failed",
-          "The file on disk does not match what MultiZen wrote. Retry, or inspect the file.",
+          "The file on disk does not match what Sekvona wrote. Retry, or inspect the file.",
         );
       }
       return {

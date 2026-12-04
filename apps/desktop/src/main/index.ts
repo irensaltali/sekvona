@@ -252,7 +252,7 @@ app.whenReady().then(async () => {
   )
     .then((res) => {
       if (res.removed > 0) {
-        process.stdout.write(`[multizen] extension-store sweep reclaimed ${res.removed} orphan(s)\n`);
+        process.stdout.write(`[sekvona] extension-store sweep reclaimed ${res.removed} orphan(s)\n`);
       }
     })
     .catch(() => {});
@@ -431,7 +431,7 @@ app.whenReady().then(async () => {
       safeStorage,
     );
   } catch (e) {
-    process.stderr.write(`[multizen] Secure storage unavailable: ${String(e)}\n`);
+    process.stderr.write(`[sekvona] Secure storage unavailable: ${String(e)}\n`);
     secureVault = null;
   }
 
@@ -481,7 +481,7 @@ app.whenReady().then(async () => {
           const stamp = new Date().toISOString().replace(/[:.]/g, "-");
           const r = await dialog.showSaveDialog(mainWindow!, {
             title: "Export Cloud Sync diagnostics",
-            defaultPath: `multizen-sync-diagnostics-${stamp}.json`,
+            defaultPath: `sekvona-sync-diagnostics-${stamp}.json`,
             filters: [{ name: "JSON", extensions: ["json"] }],
           });
           if (r.canceled || !r.filePath) return { ok: false, canceled: true };
@@ -502,7 +502,7 @@ app.whenReady().then(async () => {
     powerMonitor.on("suspend", onSuspend);
     powerMonitor.on("resume", onSuspend);
   } catch (e) {
-    process.stderr.write(`[multizen] Cloud Sync disabled: ${String(e)}\n`);
+    process.stderr.write(`[sekvona] Cloud Sync disabled: ${String(e)}\n`);
     syncController = null;
   }
 
@@ -742,7 +742,7 @@ app.whenReady().then(async () => {
         },
       });
     } catch (e) {
-      process.stderr.write(`[multizen] MCP gateway disabled: ${String(e)}\n`);
+      process.stderr.write(`[sekvona] MCP gateway disabled: ${String(e)}\n`);
       gatewayService = null;
     }
   }
@@ -893,7 +893,7 @@ app.whenReady().then(async () => {
     } catch (e) {
       // The engine must be downloaded before we can target its binary; surface
       // that as a status instead of rejecting the invoke (unhandled in renderer).
-      console.warn("[multizen] sandbox:setup failed:", (e as Error).message);
+      console.warn("[sekvona] sandbox:setup failed:", (e as Error).message);
       return {
         state: "needs-setup",
         reasonText: "The browser engine needs to finish downloading before secure setup can run.",
@@ -1055,7 +1055,7 @@ app.whenReady().then(async () => {
         return reconcileFingerprint(current, patch);
       } catch (e) {
         if (e instanceof FingerprintReconcileError) {
-          console.warn("[multizen] fingerprint reconcile rejected:", e.message);
+          console.warn("[sekvona] fingerprint reconcile rejected:", e.message);
           return current;
         }
         throw e;
@@ -1199,7 +1199,7 @@ app.whenReady().then(async () => {
   // build → crashes on Intel Macs). Surface it as a visible dialog and quit
   // cleanly instead of a mystery no-window.
   const detail = e instanceof Error ? (e.stack ?? e.message) : String(e);
-  process.stderr.write(`[multizen] fatal startup error:\n${detail}\n`);
+  process.stderr.write(`[sekvona] fatal startup error:\n${detail}\n`);
   dialog.showErrorBox(
     "Sekvona failed to start",
     `A startup step failed:\n\n${e instanceof Error ? e.message : String(e)}\n\n` +

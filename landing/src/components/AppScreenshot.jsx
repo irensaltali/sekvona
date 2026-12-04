@@ -2,18 +2,22 @@ import profilesScreenshot from '../assets/sekvona-profiles-demo.webp'
 
 export default function AppScreenshot() {
   return (
-    <div className="app-screenshot-section">
-      <div className="inner">
-        <figure className="app-screenshot">
+    <figure className="app-screenshot">
+      <div className="app-screenshot-stage">
+        <a href={profilesScreenshot} aria-label="Open the full-size Sekvona screenshot">
           <img
             src={profilesScreenshot}
-            alt="Sekvona desktop app showing six browser profiles with tags and CloakBrowser and Camoufox engines"
+            alt="Sekvona’s profile library with six fictional workspaces, including Launch QA, Market Research, and Content Studio"
             width="2160"
             height="1260"
+            fetchpriority="high"
           />
-          <figcaption>Sekvona desktop app with demo profiles</figcaption>
-        </figure>
+        </a>
       </div>
-    </div>
+      <figcaption>
+        <span>Profile library <span className="caption-detail">/ Six demo profiles</span></span>
+        <a href={profilesScreenshot}>View full size</a>
+      </figcaption>
+    </figure>
   )
 }

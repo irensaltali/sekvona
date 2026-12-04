@@ -58,7 +58,7 @@ jobs:
       - name: Upload distributable
         uses: actions/upload-artifact@v4
         with:
-          name: MultiZen-macos-${{ matrix.arch }}
+          name: Sekvona-macos-${{ matrix.arch }}
           path: dist/macos-${{ matrix.arch }}
           if-no-files-found: error
           retention-days: 14

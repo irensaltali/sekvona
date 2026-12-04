@@ -82,9 +82,7 @@ export default function Features() {
     <section id="features" className="features-section">
       <div className="inner">
         <ScrollReveal className="features-header">
-          <p className="section-eyebrow">Capabilities</p>
-          <h2 className="section-h2">Everything your agents need.<br /><em>Nothing they don't.</em></h2>
-          <p className="section-sub">Seknova is the MCP manager for browser sessions — real browsers, real sessions, real control.</p>
+          <h2 className="section-h2">Inside the workspace</h2>
         </ScrollReveal>
         <div className="features-grid">
           {features.map((f, i) => (
