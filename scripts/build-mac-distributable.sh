@@ -115,8 +115,10 @@ if [[ "${SEKVONA_MAC_RELEASE:-0}" == 1 ]]; then
   test -f "$RELEASE_DIR/$ZIP_NAME"
   codesign --force --sign "$identity" --timestamp "$dmg"
   asc --profile irensaltali_key notarization submit --file "$dmg" --wait
-  asc --profile irensaltali_key notarization staple --file "$dmg" --confirm
-  asc --profile irensaltali_key notarization validate --file "$dmg"
+  # Stapling can replace the DMG file. Verify the ticket on the final disk image.
+  xcrun stapler staple "$dmg"
+  xcrun stapler validate "$dmg"
+  codesign --verify --strict "$dmg"
   spctl --assess --type open --context context:primary-signature "$dmg"
 fi
 
