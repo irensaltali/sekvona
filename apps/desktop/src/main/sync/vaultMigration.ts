@@ -23,22 +23,27 @@ export function sealEntries(
   }));
 }
 
-export function migrateVault(
+export async function migrateVault(
   legacyPath: string, destination: string, decrypt: (bytes: Buffer) => string,
-  seal: (entries: Entries) => Entries,
-): void {
+  seal: (entries: Entries) => Entries | Promise<Entries>,
+  onStage?: (stage: string) => void,
+): Promise<void> {
+  onStage?.("reading the original vault");
   const source = readFileSync(legacyPath, "utf8");
   const vault = JSON.parse(source);
   if (vault?.version !== 1 || !isEntries(vault.entries)) throw new Error("Invalid legacy vault");
+  onStage?.("decrypting with MultiZen Safe Storage");
   const plain = Object.fromEntries(Object.entries(vault.entries as Entries).map(([name, encoded]) => {
     const bytes = Buffer.from(encoded, "base64");
     if (bytes.toString("base64") !== encoded) throw new Error("Invalid legacy ciphertext");
     return [name, decrypt(bytes)];
   }));
-  const entries = seal(plain);
+  onStage?.("encrypting with Sekvona Safe Storage");
+  const entries = await seal(plain);
   if (!isEntries(entries) || Object.keys(entries).length !== Object.keys(plain).length ||
       Object.keys(plain).some(name => !Object.hasOwn(entries, name))) throw new Error("Incomplete migration");
 
+  onStage?.("saving the new vault");
   const payload = JSON.stringify({version: 1, entries});
   const staging = destination + "." + randomUUID() + ".tmp";
   const fd = openSync(staging, "wx", 0o600);
