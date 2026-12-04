@@ -351,7 +351,7 @@ export function App(): JSX.Element {
               className="m-6 px-4 py-3 rounded-lg text-sm text-red-300"
               style={{ background: "rgba(239,68,68,0.06)", boxShadow: "inset 0 0 0 1px rgba(239,68,68,0.25)" }}
             >
-              Preload bridge missing — <code>window.multizen</code> is undefined. Open DevTools for details.
+              Sekvona could not connect to its desktop services. Open DevTools for details.
             </div>
           )}
 

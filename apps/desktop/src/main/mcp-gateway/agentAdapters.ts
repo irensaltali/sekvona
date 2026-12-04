@@ -306,12 +306,12 @@ export const kiroCliAdapter: AgentAdapter = {
 const CODEX_FILE = ".codex/config.toml";
 
 /** Begin marker for one project's managed block. */
-function blockBegin(projectId: string): string {
-  return `# >>> multizen:${projectId} — managed by MultiZen, do not edit inside this block`;
+function blockBegin(projectId: string, name = "Sekvona"): string {
+  return `# >>> ${name.toLowerCase()}:${projectId} — managed by ${name}, do not edit inside this block`;
 }
 /** End marker for one project's managed block. */
-function blockEnd(projectId: string): string {
-  return `# <<< multizen:${projectId}`;
+function blockEnd(projectId: string, name = "Sekvona"): string {
+  return `# <<< ${name.toLowerCase()}:${projectId}`;
 }
 
 function escapeRegExp(s: string): string {
@@ -360,10 +360,12 @@ function splitAroundBlock(
   text: string,
   projectId: string,
 ): { before: string; after: string; found: boolean } {
-  const begin = escapeRegExp(blockBegin(projectId));
-  const end = escapeRegExp(blockEnd(projectId));
-  const re = new RegExp(`${begin}[\\s\\S]*?${end}[^\\n]*\\n?`, "m");
-  const match = re.exec(text);
+  const blocks = ["Sekvona", "MultiZen"].map(name => {
+    const begin = escapeRegExp(blockBegin(projectId, name));
+    const end = escapeRegExp(blockEnd(projectId, name));
+    return `^${begin}\\r?$[\\s\\S]*?^${end}\\r?$(?:\\n|$)`;
+  });
+  const match = new RegExp(blocks.join("|"), "m").exec(text);
   if (!match) return { before: text, after: "", found: false };
   return {
     before: text.slice(0, match.index),
