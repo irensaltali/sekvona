@@ -662,9 +662,9 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
             returnByValue: true,
           });
           const value = probe?.result?.value;
-          // Diagnostic only — gated behind MULTIZEN_DEBUG so it doesn't spam the
+          // Diagnostic only — gated behind SEKVONA_DEBUG so it doesn't spam the
           // console on every launch (it also fires a few times as the context settles).
-          if (value && process.env.MULTIZEN_DEBUG)
+          if (value && process.env.SEKVONA_DEBUG)
             console.log("[sekvona] post-bootstrap probe:", value);
         } catch (e) {
           // Non-fatal — diagnostic only.
