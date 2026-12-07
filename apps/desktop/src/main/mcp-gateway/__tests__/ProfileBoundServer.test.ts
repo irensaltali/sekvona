@@ -84,18 +84,20 @@ test("advertised tools exclude profile-library tools and strip profile_id", asyn
   // Page tools present.
   assert.ok(names.has("navigate"));
   assert.ok(names.has("extract"));
-  // Library / lifecycle tools absent.
+  // Profile-library tools absent (enumerate / mutate / delete the library).
   for (const blocked of [
     "list_profiles",
     "create_profile",
     "update_profile",
     "delete_profile",
-    "launch_profile",
-    "close_profile",
     "list_fingerprint_options",
   ]) {
     assert.ok(!names.has(blocked), `${blocked} must be blocked`);
   }
+  // Browser lifecycle tools are present — a bound client can open/close its
+  // own profile's browser without touching the library.
+  assert.ok(names.has("launch_profile"), "launch_profile must be available");
+  assert.ok(names.has("close_profile"), "close_profile must be available");
   // No advertised tool exposes profile_id in its schema.
   for (const t of tools) {
     const props = (t.inputSchema as { properties?: Record<string, unknown> }).properties ?? {};
@@ -151,8 +153,10 @@ test("separate browser sessions can connect and reconnect to one project", async
   await bound.close();
 });
 
-test("BOUND_TOOL_NAMES contains only page-drive tools", () => {
+test("BOUND_TOOL_NAMES contains page-drive and lifecycle tools, not library tools", () => {
   assert.ok(BOUND_TOOL_NAMES.has("navigate"));
+  assert.ok(BOUND_TOOL_NAMES.has("launch_profile"));
+  assert.ok(BOUND_TOOL_NAMES.has("close_profile"));
   assert.ok(!BOUND_TOOL_NAMES.has("list_profiles"));
   assert.ok(!BOUND_TOOL_NAMES.has("delete_profile"));
 });
