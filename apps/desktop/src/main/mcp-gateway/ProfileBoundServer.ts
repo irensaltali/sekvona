@@ -51,6 +51,10 @@ import {
  * absent so a bound client cannot enumerate or manage the library.
  */
 export const BOUND_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
+  // Browser lifecycle — scoped to this project's single bound profile only.
+  "launch_profile",
+  "close_profile",
+  // Page-drive tools.
   "navigate",
   "click",
   "type",
@@ -158,7 +162,8 @@ export async function createProfileBoundServer(
         instructions:
           "This endpoint drives ONE browser profile bound to this project. Page tools " +
           "(navigate/click/type/extract/screenshot/…) take no profile_id — it is fixed. " +
-          "Profile management (list/create/update/delete/launch/close) is not available here.",
+          "Use launch_profile to open the browser and close_profile to close it; both are " +
+          "idempotent. Profile library tools (list/create/update/delete) are not available here.",
       },
     );
 

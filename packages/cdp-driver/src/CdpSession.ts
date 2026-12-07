@@ -117,6 +117,13 @@ export class CdpSession {
     if (this.client) return;
     const host = this.opts.host ?? "localhost";
     this.client = await CDP({ host, port: this.opts.port });
+    // When the WebSocket drops (browser restart, OS suspend, idle timeout),
+    // null the client so the next ensureConnected() call transparently
+    // reconnects rather than dying with "WebSocket CLOSED".
+    this.client.on("disconnect", () => {
+      this.client = null;
+      this.safeEnableRefcount.clear();
+    });
     const { Page } = this.client;
     // Stealth-minimal connect. Anti-detect Chromium forks (CloakBrowser,
     // BotBrowser, Camoufox) DCHECK on most CDP enable commands because
@@ -358,6 +365,12 @@ export class CdpSession {
     return this.client;
   }
 
+  /** Connect if not already connected (or reconnect after a disconnect). */
+  private async ensureConnected(): Promise<CDP.Client> {
+    await this.connect();
+    return this.client!;
+  }
+
   /**
    * Single primitive every CDP tool composes on top of.
    *
@@ -382,7 +395,7 @@ export class CdpSession {
     sessionId?: string,
     opts: { safe?: boolean } = {},
   ): Promise<unknown> {
-    const client = this.require();
+    const client = await this.ensureConnected();
     const send = buildSender(client, sessionId);
     const safe = opts.safe ?? true;
 
@@ -432,7 +445,7 @@ export class CdpSession {
   }
 
   async navigate(url: string, opts: { timeoutMs?: number } = {}): Promise<{ url: string; title: string }> {
-    const client = this.require();
+    const client = await this.ensureConnected();
     const { Page } = client;
     const timeoutMs = opts.timeoutMs ?? 30000;
 
@@ -457,7 +470,7 @@ export class CdpSession {
    * returned by `extract`.
    */
   async click(selector: string): Promise<{ ok: true }> {
-    const client = this.require();
+    const client = await this.ensureConnected();
     const result = await client.Runtime.evaluate({
       expression: `(() => {
         const el = document.querySelector(${JSON.stringify(selector)});
@@ -485,7 +498,7 @@ export class CdpSession {
    * Type text into an element selected by CSS selector.
    */
   async type(selector: string, text: string): Promise<{ ok: true }> {
-    const client = this.require();
+    const client = await this.ensureConnected();
 
     const focused = await client.Runtime.evaluate({
       expression: `(() => {
@@ -518,19 +531,19 @@ export class CdpSession {
   }
 
   async screenshot(): Promise<{ pngBase64: string }> {
-    const client = this.require();
+    const client = await this.ensureConnected();
     const { data } = await client.Page.captureScreenshot({ format: "png" });
     return { pngBase64: data };
   }
 
   async evaluate<T = unknown>(expression: string): Promise<T> {
-    const client = this.require();
+    const client = await this.ensureConnected();
     const result = await client.Runtime.evaluate({ expression, returnByValue: true });
     return result.result.value as T;
   }
 
   async snapshot(): Promise<ExtractContext> {
-    const client = this.require();
+    const client = await this.ensureConnected();
     const { Accessibility, Runtime } = client;
 
     const meta = await Runtime.evaluate({
