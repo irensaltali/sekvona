@@ -936,7 +936,14 @@ app.whenReady().then(async () => {
     // unsynced profiles pass straight through (beforeLaunch no-ops for them),
     // preserving existing behavior exactly. beforeLaunch also marks the
     // sync-enabled profile dirty (writable session incoming).
-    return launchProfile(id);
+    try {
+      return await launchProfile(id);
+    } catch (e) {
+      // Electron IPC only serializes Error.message across the process boundary.
+      // Re-throw as a plain Error so the renderer receives a readable string
+      // instead of [object Object].
+      throw new Error(e instanceof Error ? e.message : String(e));
+    }
   });
   ipcMain.handle("profiles:close", (_e, id: string) => browserDriver.close(id));
 
