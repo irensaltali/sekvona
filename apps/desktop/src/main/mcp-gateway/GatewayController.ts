@@ -271,34 +271,42 @@ export class GatewayController {
     projectId: string,
     patch: UpdateProjectInput,
   ): Promise<GatewayOpResult<ProjectView>> {
-    const config = this.service.configOf(projectId);
-    if (!config) return fail("not-found", `project ${projectId} not found`);
+    const initial = this.service.configOf(projectId);
+    if (!initial) return fail("not-found", `project ${projectId} not found`);
     const bindingChanged =
       patch.browserProfileId !== undefined &&
-      patch.browserProfileId !== (config.browserProfileId ?? null);
-    let rebuilt: ProjectConfig;
-    try {
-      const next = parseProjectConfig({
-        ...toRaw(config),
-        ...(patch.label !== undefined ? { label: typeof patch.label === "string" ? shortenProjectName(patch.label) : patch.label } : {}),
-        ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
-        ...(patch.browserProfileId !== undefined
-          ? patch.browserProfileId === null
-            ? {}
-            : { browserProfileId: patch.browserProfileId }
-          : {}),
-      });
-      // parseProjectConfig drops browserProfileId when omitted; when clearing,
-      // rebuild without it (toRaw includes it, so delete explicitly).
-      rebuilt = patch.browserProfileId === null ? stripBinding(next) : next;
-    } catch (err) {
-      return fail("invalid", (err as Error).message);
-    }
+      patch.browserProfileId !== (initial.browserProfileId ?? null);
+    // Build the snapshot INSIDE the binding guard so that two overlapping
+    // calls always read the config at the moment they hold the lock, preventing
+    // the second save from silently undoing the first edit.
+    let rebuilt!: ProjectConfig;
+    let parseError: string | undefined;
     const guarded = await this.service.applyWithBindingGuard(
       projectId,
       patch.browserProfileId,
-      () => this.service.saveConfig(rebuilt),
+      () => {
+        const current = this.service.configOf(projectId);
+        if (!current) throw new Error(`project ${projectId} not found`);
+        try {
+          const next = parseProjectConfig({
+            ...toRaw(current),
+            ...(patch.label !== undefined ? { label: typeof patch.label === "string" ? shortenProjectName(patch.label) : patch.label } : {}),
+            ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+            ...(patch.browserProfileId !== undefined
+              ? patch.browserProfileId === null
+                ? {}
+                : { browserProfileId: patch.browserProfileId }
+              : {}),
+          });
+          rebuilt = patch.browserProfileId === null ? stripBinding(next) : next;
+        } catch (err) {
+          parseError = (err as Error).message;
+          throw err;
+        }
+        return this.service.saveConfig(rebuilt);
+      },
     );
+    if (parseError) return fail("invalid", parseError);
     if (!guarded.ok) return profileConflict(guarded.conflictProjectId);
     if (bindingChanged) await this.service.invalidateBoundServer(projectId);
     return ok(await this.projectView(rebuilt));
@@ -397,6 +405,13 @@ export class GatewayController {
   // ── server CRUD ───────────────────────────────────────────────────────
 
   async addServer(projectId: string, input: ServerInput): Promise<GatewayOpResult<ProjectView>> {
+    // Check existence BEFORE writing to the vault so a duplicate add cannot
+    // overwrite credentials already stored for the existing server entry.
+    const existingForAdd = this.service.configOf(projectId);
+    if (!existingForAdd) return fail("not-found", `project ${projectId} not found`);
+    if (existingForAdd.servers.some((s) => s.id === input.id)) {
+      return fail("invalid", `server ${input.id} already exists`);
+    }
     const prepared = await this.withStoredSecrets(projectId, input);
     if (!prepared.ok) return prepared;
     const result = await this.mutateServers(projectId, (servers) => {
@@ -414,6 +429,13 @@ export class GatewayController {
   }
 
   async updateServer(projectId: string, input: ServerInput): Promise<GatewayOpResult<ProjectView>> {
+    // Check existence BEFORE writing to the vault so a failed update (server
+    // not found) cannot overwrite credentials for the existing server.
+    const existingForUpdate = this.service.configOf(projectId);
+    if (!existingForUpdate) return fail("not-found", `project ${projectId} not found`);
+    if (!existingForUpdate.servers.some((s) => s.id === input.id)) {
+      return fail("not-found", `server ${input.id} not found`);
+    }
     const prepared = await this.withStoredSecrets(projectId, input);
     if (!prepared.ok) return prepared;
     const result = await this.mutateServers(projectId, (servers) => {

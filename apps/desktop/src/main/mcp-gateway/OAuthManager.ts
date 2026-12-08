@@ -171,7 +171,13 @@ export class OAuthManager {
       void callback.catch(() => undefined);
       let timer: ReturnType<typeof setTimeout> | undefined;
       listener.on("request", (request, response) => {
-        const url = new URL(request.url ?? "/", redirectUrl);
+        let url: URL;
+        try {
+          url = new URL(request.url ?? "/", redirectUrl);
+        } catch {
+          response.writeHead(400).end("Bad request.");
+          return;
+        }
         if (request.method !== "GET" || url.pathname !== "/callback") {
           response.writeHead(404).end();
           return;
@@ -204,11 +210,13 @@ export class OAuthManager {
           ) {
             throw new Error("OAuth authorization URL must use HTTPS.");
           }
-          await this.openUrl(profileId, url.toString());
+          // Start the deadline before opening the browser so a hung browser
+          // launch cannot leave sign-in waiting indefinitely.
           timer = setTimeout(
             () => callbackReject(new Error("OAuth sign-in timed out.")),
             this.timeoutMs,
           );
+          await this.openUrl(profileId, url.toString());
           await callback;
         },
         expectedState,
