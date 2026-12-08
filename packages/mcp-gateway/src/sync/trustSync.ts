@@ -234,8 +234,13 @@ export class TrustRegistrySync {
    * Fetch and self-verify the current registry. Returns null when none exists.
    * Throws {@link TrustSyncError} `invalid-registry` if a present registry fails
    * its self-signature (a tampered root is never returned as usable).
+   *
+   * When `anchor` is supplied (a previously accepted registry), the fetched
+   * registry must also have been signed by a device that was `trusted` in that
+   * anchor. This prevents a fresh fetch from silently replacing the trust root
+   * with keys that were never vouched for by the previously accepted authority.
    */
-  async fetch(): Promise<FetchResult | null> {
+  async fetch(anchor?: TrustRegistry): Promise<FetchResult | null> {
     let bytes: Uint8Array;
     let etag: string;
     try {
@@ -254,6 +259,19 @@ export class TrustRegistrySync {
         throw new TrustSyncError(`stored registry invalid: ${err.message}`, "invalid-registry");
       }
       throw err;
+    }
+    // When a previously accepted registry is available, validate the new registry
+    // was signed by a device that was trusted in that anchor — not just
+    // self-consistent. This closes the TOCTOU window where a hostile write could
+    // replace the trust root between the first bootstrap and a subsequent fetch.
+    if (anchor !== undefined) {
+      const signerEntry = anchor.entries.find((e) => e.deviceId === registry.signer);
+      if (!signerEntry || signerEntry.role !== "trusted") {
+        throw new TrustSyncError(
+          `fetched registry signer ${registry.signer} is not trusted in the accepted anchor`,
+          "invalid-registry",
+        );
+      }
     }
     return { registry, etag };
   }
