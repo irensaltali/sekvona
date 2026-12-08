@@ -72,9 +72,18 @@ export interface AgentConfigManagerDeps {
 
 export class AgentConfigManager {
   private readonly now: () => number;
+  /** Serializes installDirectory calls per canonical directory path. */
+  private readonly installQueues = new Map<string, Promise<unknown>>();
 
   constructor(private readonly deps: AgentConfigManagerDeps) {
     this.now = deps.now ?? Date.now;
+  }
+
+  private serializeInstall<T>(directory: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.installQueues.get(directory) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    this.installQueues.set(directory, next.catch(() => {}));
+    return next;
   }
 
   // ── directory association ───────────────────────────────────────────────

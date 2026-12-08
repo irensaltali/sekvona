@@ -299,6 +299,22 @@ export class ConfigFileTransactor {
    */
   async apply(targetPath: string, transform: ConfigTransform): Promise<ApplyResult> {
     return this.serialize(targetPath, async () => {
+      // Re-verify that no parent directory became a symlink since resolveTargetPath ran.
+      const dir = path.dirname(targetPath);
+      let realDir: string;
+      try {
+        realDir = await fs.realpath(dir);
+      } catch {
+        realDir = "";
+      }
+      if (realDir !== dir) {
+        throw new ConfigFileError(
+          "a parent directory was replaced with a symlink after path validation",
+          "symlink-refused",
+          "Sekvona will not write through a symlink. Remove it and retry.",
+        );
+      }
+
       const before = await this.read(targetPath);
       const next = await transform(before.content);
 
@@ -306,7 +322,6 @@ export class ConfigFileTransactor {
         return { targetPath, changed: false, fileHash: before.hash as string };
       }
 
-      const dir = path.dirname(targetPath);
       try {
         await fs.mkdir(dir, { recursive: true });
       } catch (err) {

@@ -867,17 +867,43 @@ export class ProjectSyncCoordinator {
     id: ProjectId,
     registry: TrustRegistry,
     lastAppliedRevision?: number,
-  ): Promise<AppliedProject | QuarantinedProject | null> {
+  ): Promise<AppliedProject | QuarantinedProject | DeletedProject | null> {
     verifyTrustRegistry(registry);
     const [head, tombstone] = await Promise.all([
       this.readHeadResilient(id),
       this.readTombstone(id),
     ]);
-    // If the tombstone outranks the head, the project is deleted. Return null
-    // so the caller treats it as absent rather than applying a stale record.
-    const headRevision = head?.kind === "ok" ? head.record.envelope.revision : 0;
+    // Use the authenticated revision for the tombstone comparison so an
+    // unverified revision number in the head cannot suppress a valid deletion.
+    const headRevision = (() => {
+      if (head?.kind !== "ok") return 0;
+      const v = this.verifyRecord(id, head.record, registry);
+      return "revision" in v ? v.revision : 0;
+    })();
     if (tombstone !== null && tombstone.revision >= headRevision) {
-      return null;
+      // Tombstone wins. Verify it before surfacing the deletion so an
+      // unauthenticated or replayed marker cannot remove a project.
+      try {
+        const verified = verifyTombstone(tombstone, registry, {
+          ...(lastAppliedRevision !== undefined ? { lastAppliedRevision } : {}),
+        });
+        return {
+          projectId: verified.project,
+          revision: verified.revision,
+          signer: verified.signer,
+          deletedAt: verified.deletedAt,
+        };
+      } catch (err) {
+        if (err instanceof VerificationError) {
+          if (err.code === "rollback") return null; // already processed this deletion
+          return {
+            projectId: id,
+            reason: `deletion refused: ${err.message}`,
+            code: err.code as QuarantinedProject["code"],
+          };
+        }
+        throw err;
+      }
     }
     if (head === null) return null;
     if (head.kind === "malformed") {
