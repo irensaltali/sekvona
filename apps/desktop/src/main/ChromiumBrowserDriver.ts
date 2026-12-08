@@ -6,6 +6,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { promises as fsp } from "node:fs";
 import { writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
@@ -192,7 +193,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     // failed-to-spawn launch counts — the user pressed Launch.
     this.profileManager.markOpened(profileId);
 
-    const port = this.allocatePort();
+    const port = await this.allocatePort();
     // Resolve the profile's engine (its own pin, else the app default, else
     // CloakBrowser) and drive it from that engine's bootstrap binary.
     const engine = resolveEngine(profile.engine, this.getDefaultEngine());
@@ -316,10 +317,19 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     // args literal below; it's applied at spawn time so the crash backstop can
     // relaunch with it without rebuilding the args.
     let noSandbox: boolean;
+    // Track whether the decision came from the injected resolver (AppArmor
+    // path). Only the resolver path warrants a crash-backstop retry, because
+    // the fallback already reflects the host's known-unsupported state — a
+    // sandbox crash there means the binary is broken, not that the AppArmor
+    // profile is inactive.
+    let sandboxDecisionFromResolver = false;
     try {
-      noSandbox = this.resolveSandboxDecision
-        ? (await this.resolveSandboxDecision({ engine, binaryPath: chromiumPath })).noSandbox
-        : fallbackNeedsNoSandbox();
+      if (this.resolveSandboxDecision) {
+        noSandbox = (await this.resolveSandboxDecision({ engine, binaryPath: chromiumPath })).noSandbox;
+        sandboxDecisionFromResolver = true;
+      } else {
+        noSandbox = fallbackNeedsNoSandbox();
+      }
     } catch (e) {
       console.warn("[sekvona] sandbox resolver failed; using fallback:", (e as Error).message);
       noSandbox = fallbackNeedsNoSandbox();
@@ -528,8 +538,22 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
         stdio: ["ignore", "ignore", "pipe"],
         env: cleanEnv,
       });
+      // Attach an error listener immediately — before any await — so an async
+      // spawn failure (missing or non-executable binary) is consumed here and
+      // does not become an unhandledRejection/uncaughtException later.
+      const spawnErrorP = new Promise<never>((_, reject) => {
+        child.once("error", reject);
+      });
       const pid = child.pid;
-      if (!pid) throw new Error("Failed to spawn Chromium");
+      if (!pid) {
+        // Binary not found or not executable: wait for the error event and
+        // surface it as the thrown error rather than a generic message.
+        const spawnErr = await Promise.race([
+          spawnErrorP.catch((e: unknown) => e as Error),
+          new Promise<Error>((resolve) => setTimeout(() => resolve(new Error("Failed to spawn Chromium")), 2000)),
+        ]);
+        throw spawnErr instanceof Error ? spawnErr : new Error("Failed to spawn Chromium");
+      }
       // Treat as a sandbox crash ONLY when the FATAL signature appeared on
       // stderr AND the child actually exited (either event may land first). A
       // bare early exit, or a stray signature on a healthy child, is NOT a
@@ -587,7 +611,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
       try {
         ({ child, session } = await attemptSpawn(noSandbox));
       } catch (e) {
-        if (e instanceof SandboxStartupError && !noSandbox) {
+        if (e instanceof SandboxStartupError && !noSandbox && sandboxDecisionFromResolver) {
           console.warn("[sekvona] sandbox failed to start; relaunching with --no-sandbox");
           // Profile was expected active but isn't — let the host re-offer setup.
           this.onSandboxInactive?.(chromiumPath);
@@ -615,6 +639,29 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
 
     const startedAt = new Date().toISOString();
     const cdpEndpoint = `http://127.0.0.1:${port}`;
+
+    // Install the full lifecycle exit listener NOW, before any async bootstrap
+    // step, so an early exit during bootstrap is caught and cleaned up. We use a
+    // `let` reference that is filled in once the record is built below, so the
+    // handler works both during bootstrap (record not yet set) and after.
+    let record: RunningProcess | undefined;
+    child.on("exit", () => {
+      if (record) {
+        const wasTracked = this.running.has(profileId);
+        clearInterval(record.windowWatcher);
+        void session.close().catch(() => {});
+        void stopBridgeForProfile(profileId).catch(() => {});
+        this.running.delete(profileId);
+        if (wasTracked) {
+          this.emit("running-changed", { kind: "closed", profileId, reason: "external-exit" });
+        }
+      } else {
+        // Exited during bootstrap before the record was registered.
+        void session.close().catch(() => {});
+        void stopBridgeForProfile(profileId).catch(() => {});
+        this.running.delete(profileId);
+      }
+    });
 
     // Per-target CDP bootstrap. CloakBrowser applies fingerprint / timezone
     // / UA / UA-CH / WebRTC / screen patches natively in C++ via its
@@ -712,7 +759,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
       void gracefulShutdown(r);
     });
 
-    const record: RunningProcess = {
+    const r: RunningProcess = {
       child,
       cdpEndpoint,
       port,
@@ -722,22 +769,8 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
       browserDataDir,
       windowWatcher,
     };
-    const r = record;
-    this.running.set(profileId, record);
-
-    child.on("exit", () => {
-      const wasTracked = this.running.has(profileId);
-      clearInterval(record.windowWatcher);
-      void session.close().catch(() => {});
-      void stopBridgeForProfile(profileId).catch(() => {});
-      this.running.delete(profileId);
-      if (wasTracked) {
-        // close() removes from the map first so wasTracked is false there;
-        // this path covers (a) user quit Chrome directly with ⌘Q, and (b)
-        // our own kill() from the windowWatcher when the last window closed.
-        this.emit("running-changed", { kind: "closed", profileId, reason: "external-exit" });
-      }
-    });
+    record = r;
+    this.running.set(profileId, r);
 
     this.emit("running-changed", { kind: "launched", profileId });
     return { id: profileId, cdpEndpoint, pid, startedAt };
@@ -787,7 +820,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
    * guard to refuse snapshot/restore while any Chromium window still writes to
    * the profile. Excludes this process. Never throws — returns 0 on error.
    */
-  async countProcessesUsingDataDir(profileDataDir: string): Promise<number> {
+  async countProcessesUsingDataDir(profileDataDir: string): Promise<number | null> {
     return countProcessesUnderDataRoot(profileDataDir);
   }
 
@@ -895,8 +928,19 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     return r.session;
   }
 
-  private allocatePort(): number {
-    return this.nextPort++;
+  private allocatePort(): Promise<number> {
+    return new Promise((resolve, reject) => {
+      const server = createServer();
+      server.listen(0, "127.0.0.1", () => {
+        const addr = server.address();
+        server.close((err) => {
+          if (err) return reject(err);
+          if (!addr || typeof addr === "string") return reject(new Error("no address"));
+          resolve(addr.port);
+        });
+      });
+      server.on("error", reject);
+    });
   }
 }
 
@@ -1047,7 +1091,7 @@ async function gracefulShutdown(r: RunningProcess): Promise<void> {
  * Never throws — returns 0 on error (conservatively callers may treat 0 as
  * quiescent only after also checking the in-process registry).
  */
-async function countProcessesUnderDataRoot(profileDataRoot: string): Promise<number> {
+async function countProcessesUnderDataRoot(profileDataRoot: string): Promise<number | null> {
   const root = profileDataRoot.replace(/\/+$/, "");
   try {
     const { stdout } = await execFileP("ps", ["-Ao", "pid=,command="]);
@@ -1071,7 +1115,8 @@ async function countProcessesUnderDataRoot(profileDataRoot: string): Promise<num
     }
     return count;
   } catch {
-    return 0;
+    // Return null to distinguish a failed scan from a successful zero count.
+    return null;
   }
 }
 
@@ -1408,13 +1453,25 @@ async function hasRestorableSession(dataDir: string): Promise<boolean> {
 async function ensureSessionRestore(dataDir: string): Promise<void> {
   const prefsPath = join(dataDir, "Default", "Preferences");
   let prefs: Record<string, unknown> = {};
+  let parsedSuccessfully = false;
   try {
     const raw = await fsp.readFile(prefsPath, "utf8");
     prefs = JSON.parse(raw) as Record<string, unknown>;
+    parsedSuccessfully = true;
   } catch {
-    // Profile hasn't been launched yet — create minimal prefs and let
-    // Chromium fill in the rest on first run.
+    // Profile hasn't been launched yet — write minimal prefs. If it's a parse
+    // error on an existing file, treat as a fresh file (parsedSuccessfully stays
+    // false for the existing-file-corrupt case below).
+    const exists = await fsp.access(prefsPath).then(() => true, () => false);
+    if (exists) {
+      // Malformed Preferences file — do NOT overwrite with minimal content.
+      // Losing existing settings (extensions, search engine, etc.) is worse
+      // than missing the clean-exit marker for one launch.
+      return;
+    }
+    parsedSuccessfully = true; // new file — safe to write
   }
+  if (!parsedSuccessfully) return;
   const profileSection = (prefs.profile as Record<string, unknown>) ?? {};
 
   // Mark the previous run as a clean exit. If Chromium crashed or we killed it
