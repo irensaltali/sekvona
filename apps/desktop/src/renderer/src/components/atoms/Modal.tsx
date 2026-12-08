@@ -280,6 +280,9 @@ interface ConfirmHostState extends ConfirmOptions {
 let confirmHostSetter:
   | ((next: ConfirmHostState) => void)
   | null = null;
+
+// Queue of pending confirm requests. The head is the one currently shown.
+const confirmQueue: Array<{ opts: ConfirmOptions; resolve: (v: boolean) => void }> = [];
 // The resolver for the currently-open confirm dialog. When a second confirm()
 // arrives before the first is answered we resolve the previous one with false
 // (treat as cancelled) so its caller never hangs.
@@ -300,7 +303,13 @@ export function ConfirmHost(): JSX.Element | null {
 
   const close = (value: boolean): void => {
     state.resolve?.(value);
-    setState((s) => ({ ...s, open: false, resolve: undefined }));
+    // Dequeue next pending request, if any.
+    const next = confirmQueue.shift();
+    if (next) {
+      setState({ ...next.opts, open: true, resolve: next.resolve });
+    } else {
+      setState((s) => ({ ...s, open: false, resolve: undefined }));
+    }
   };
 
   return (

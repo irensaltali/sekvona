@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { v4 as uuidv4 } from "uuid";
-import { mkdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, rmSync, realpathSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 import type {
   Profile,
   ProfileId,
@@ -500,7 +500,14 @@ export class ProfileManager {
     this.db.prepare(`DELETE FROM profiles WHERE id = ?`).run(id);
     if (existing) {
       try {
-        rmSync(existing.dataDir, { recursive: true, force: true });
+        // Guard against a stored dataDir that points outside the managed root
+        // (e.g. two rows sharing one directory, or a path with traversal segments).
+        const resolvedData = resolve(existing.dataDir);
+        const resolvedRoot = resolve(this.profilesRoot);
+        if (resolvedData === resolvedRoot || !resolvedData.startsWith(resolvedRoot + sep)) {
+          throw new Error(`dataDir ${existing.dataDir} is not inside profilesRoot; refusing to delete`);
+        }
+        rmSync(resolvedData, { recursive: true, force: true });
       } catch {
         // ignore — directory may be in use; DB row is already gone.
       }

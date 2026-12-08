@@ -36,16 +36,28 @@ export function FingerprintForm({ fingerprint, onChange, proxy }: Props): JSX.El
   const [detectError, setDetectError] = useState<string | null>(null);
   const [detected, setDetected] = useState<ProxyGeoResult | null>(null);
 
+  // Generation counter: incremented whenever the proxy identity changes so
+  // in-flight detections from the previous proxy are silently discarded.
+  const detectionGenRef = useRef(0);
+  // Always-current fingerprint ref so serialized reconcile calls each use the
+  // latest fingerprint even when multiple edits arrive before the first resolves.
+  const latestFingerprintRef = useRef(fingerprint);
+  latestFingerprintRef.current = fingerprint;
+  // Promise chain that serializes reconcile IPC calls so two concurrent edits
+  // to different fields cannot each overwrite the other's result.
+  const reconcileQueueRef = useRef<Promise<void>>(Promise.resolve());
+
   useEffect(() => {
     if (!window.multizen) return;
     void window.multizen.fingerprint.devices().then(setDevices);
     void window.multizen.fingerprint.locales().then(setLocales);
   }, []);
 
-  // Reset detection state when proxy changes
+  // Reset detection state when proxy changes and invalidate any in-flight detect.
   useEffect(() => {
     setDetected(null);
     setDetectError(null);
+    detectionGenRef.current += 1;
   }, [proxy?.host, proxy?.port, proxy?.username]);
 
   const currentDevice = devices.find((d) => d.family === fingerprint.device);
@@ -59,16 +71,28 @@ export function FingerprintForm({ fingerprint, onChange, proxy }: Props): JSX.El
   async function reconcile(
     patch: Parameters<typeof window.multizen.fingerprint.reconcile>[1],
   ): Promise<void> {
-    const next = await window.multizen.fingerprint.reconcile(fingerprint, patch);
-    onChange(next);
+    // Serialize reconcile calls: each one reads the latest fingerprint so
+    // overlapping edits don't clobber each other.
+    reconcileQueueRef.current = reconcileQueueRef.current.then(async () => {
+      const next = await window.multizen.fingerprint.reconcile(
+        latestFingerprintRef.current,
+        patch,
+      );
+      onChange(next);
+    });
+    await reconcileQueueRef.current;
   }
 
   async function detectFromProxy(): Promise<void> {
     if (!proxy || !proxy.host) return;
+    // Capture the generation at the moment this detect starts.
+    const gen = detectionGenRef.current;
     setDetecting(true);
     setDetectError(null);
     try {
       const result = await window.multizen.proxy.detectGeo(proxy);
+      // Discard if the proxy changed while we were awaiting.
+      if (detectionGenRef.current !== gen) return;
       if (!result.ok) {
         setDetectError(result.error);
         return;
@@ -80,6 +104,7 @@ export function FingerprintForm({ fingerprint, onChange, proxy }: Props): JSX.El
       const localeId = await window.multizen.fingerprint.localeForCountry(
         result.geo.country,
       );
+      if (detectionGenRef.current !== gen) return;
       if (!localeId) {
         setDetectError(
           `Proxy is in ${result.geo.countryName} (${result.geo.country}) — no locale preset matches. Pick a locale manually below.`,
@@ -93,6 +118,7 @@ export function FingerprintForm({ fingerprint, onChange, proxy }: Props): JSX.El
         );
         return;
       }
+      if (detectionGenRef.current !== gen) return;
       // Use the detected timezone if it's in the locale's allowed list,
       // otherwise the locale's primary timezone.
       const tz = match.timezones.includes(result.geo.timezone)
@@ -100,9 +126,10 @@ export function FingerprintForm({ fingerprint, onChange, proxy }: Props): JSX.El
         : match.timezones[0];
       await reconcile({ localeId: match.id, timezone: tz });
     } catch (e) {
+      if (detectionGenRef.current !== gen) return;
       setDetectError((e as Error).message);
     } finally {
-      setDetecting(false);
+      if (detectionGenRef.current === gen) setDetecting(false);
     }
   }
 
