@@ -164,6 +164,10 @@ export class GatewayHttpRouter {
       const body = await this.readBody(req, res);
       if (body === undefined) return; // response already written (413/400)
       let existing = sid ? this.browserSessions.get(sid) : undefined;
+      if (existing && existing.projectId !== projectId) {
+        this.deny(res, 403, "forbidden", "session belongs to a different project");
+        return;
+      }
       if (!existing) {
         // A fresh session needs its own SDK Server: one Server cannot attach
         // to two transports, including a reconnect after an earlier session.

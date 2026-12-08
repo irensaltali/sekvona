@@ -48,9 +48,6 @@ export function App(): JSX.Element {
   // re-terminate (or a relaunch) cancels the *previous* episode's timer
   // instead of letting a stale one fire and clear a genuinely-closing card.
   const closingTimers = useRef<Map<string, number>>(new Map());
-  // Guard openEditFor against stale responses when the target profile changes
-  // before the async lookup resolves.
-  const openEditForIdRef = useRef<string | null>(null);
   const [events, setEvents] = useState<ActivityEvent[]>([]);
   const [info, setInfo] = useState<SystemInfo | null>(null);
   // Whether the Chromium runtime is ready — used to suppress the update banner

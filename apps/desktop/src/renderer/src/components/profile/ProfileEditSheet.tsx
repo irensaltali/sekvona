@@ -131,6 +131,12 @@ export function ProfileEditSheet({ profile, isRunning = false, onSaved }: Props)
 
   // JSON of the last-persisted form; edits that match it don't trigger a save.
   const savedRef = useRef<string>(JSON.stringify(toForm(profile)));
+  // JSON of the value most recently *submitted* (sent to IPC, not yet acked).
+  // This is what the flush-on-unmount uses to detect unsaved changes: comparing
+  // against the last *acknowledged* snapshot can miss a revert — if A is saved,
+  // B is in flight, and the user reverts to A and closes before B responds,
+  // both the debounce and close flush would skip A because A equals savedRef.
+  const submittedRef = useRef<string>(savedRef.current);
   // Always-current form + profile id for the flush-on-unmount cleanup.
   const latestRef = useRef<{ form: FormState; id: string }>({ form, id: profile.id });
   latestRef.current = { form, id: profile.id };
@@ -143,11 +149,15 @@ export function ProfileEditSheet({ profile, isRunning = false, onSaved }: Props)
     const f = toForm(profile);
     setForm(f);
     savedRef.current = JSON.stringify(f);
+    submittedRef.current = savedRef.current;
     setStatus({ kind: "saved" });
     setSection("general");
   }, [profile]);
 
   async function persist(f: FormState): Promise<void> {
+    // Mark as submitted before the IPC call so the flush-on-unmount cleanup
+    // knows this value is already in flight (or landed).
+    submittedRef.current = JSON.stringify(f);
     setStatus({ kind: "saving" });
     try {
       await window.multizen.profiles.update(profile.id, toPatch(f));
