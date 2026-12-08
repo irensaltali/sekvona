@@ -344,7 +344,7 @@ export function SyncSettings(): JSX.Element {
           size="sm"
           variant="accent"
           onClick={() => void testStorageCoordination()}
-          disabled={testing || !config.enabled}
+          disabled={testing || saving || !config.enabled}
           leftIcon={testing ? <Loader2 size={12} className="animate-spin" /> : <Cloud size={12} />}
         >
           Test S3 connection
@@ -380,7 +380,7 @@ export function SyncSettings(): JSX.Element {
             size="sm"
             variant="accent"
             onClick={() => void syncAllNow()}
-            disabled={syncingAll || !config.enabled || library?.running}
+            disabled={syncingAll || saving || !config.enabled || library?.running}
             leftIcon={
               syncingAll || library?.running ? (
                 <Loader2 size={12} className="animate-spin" />
