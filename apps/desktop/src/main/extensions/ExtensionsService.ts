@@ -46,6 +46,10 @@ export class ExtensionsService {
   private readonly pm: ProfileManager;
   private readonly storeRoot: string;
   private readonly engineVersion: () => string;
+  /** Staged refs (prepareFromFile/prepareFromWebStore results not yet attached to
+   *  any profile). Tracked so GC doesn't reclaim them while the create sheet holds
+   *  a reference but the profile isn't saved yet. */
+  private readonly stagedRefs = new Map<string, ExtensionConfig>();
 
   constructor(deps: ExtensionsServiceDeps) {
     this.pm = deps.profileManager;
@@ -86,11 +90,13 @@ export class ExtensionsService {
    */
   async prepareFromFile(sourcePath: string): Promise<ExtensionConfig> {
     const isDir = (await stat(sourcePath)).isDirectory();
-    return unpackToStore({
+    const cfg = await unpackToStore({
       source: sourcePath,
       storeRoot: this.storeRoot,
       origin: isDir ? "folder" : "file",
     });
+    this.stagedRefs.set(`${cfg.id}@${cfg.version}`, cfg);
+    return cfg;
   }
 
   /**
@@ -101,11 +107,13 @@ export class ExtensionsService {
     const id = parseExtensionId(urlOrId);
     const crxPath = await downloadCrxById(id, this.engineVersion());
     try {
-      return await unpackToStore({
+      const cfg = await unpackToStore({
         source: crxPath,
         storeRoot: this.storeRoot,
         origin: "web-store",
       });
+      this.stagedRefs.set(`${cfg.id}@${cfg.version}`, cfg);
+      return cfg;
     } finally {
       await rm(crxPath, { force: true }).catch(() => {});
     }
@@ -183,10 +191,18 @@ export class ExtensionsService {
    */
   private async reclaim(profile: Profile, cfg: ExtensionConfig): Promise<void> {
     if (cfg.scope === "shared") {
-      const allRefs = this.pm.allExtensionRefs().map((r) => r.ext);
-      await gcEntry(this.storeRoot, cfg.id, cfg.version, allRefs);
+      // Include staged refs so GC doesn't remove an entry the create sheet
+      // still holds a reference to but hasn't persisted to a profile yet.
+      const profileRefs = this.pm.allExtensionRefs().map((r) => r.ext);
+      const staged = [...this.stagedRefs.values()];
+      await gcEntry(this.storeRoot, cfg.id, cfg.version, [...profileRefs, ...staged]);
     } else if (cfg.dir) {
-      await rm(join(profile.dataDir, cfg.dir), { recursive: true, force: true }).catch(() => {});
+      // Validate dir before use: reject traversal segments and empty strings.
+      const dir = cfg.dir;
+      if (typeof dir !== "string" || dir.length === 0 || dir.includes("..") || dir.startsWith("/")) {
+        return; // Malformed dir — refuse to delete.
+      }
+      await rm(join(profile.dataDir, dir), { recursive: true, force: true }).catch(() => {});
     }
   }
 }

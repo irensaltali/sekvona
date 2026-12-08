@@ -143,14 +143,24 @@ export class CamoufoxBootstrap extends EventEmitter implements EngineBootstrap {
     const versionFile = join(installDir, "version.json");
     if (await this.installedMatchesPin(versionFile)) {
       try {
+        // launchPath() can start its own background download when it considers
+        // our version outside its supported range. CAMOUFOX_INSTALL_DIR (set
+        // above) confines any such download to our controlled directory.
+        // We check binary existence *before* trusting the returned path so a
+        // missing binary falls through to a clean reinstall rather than
+        // proceeding with a path that isn't yet usable.
         const p = pkgman.launchPath();
+        // Reject paths that resolve outside our installDir (symlink escape guard).
+        if (!p.startsWith(installDir + "/") && p !== installDir) {
+          throw new Error("launchPath() resolved outside installDir");
+        }
         if (existsSync(p)) {
           this.binaryPath = p;
           this.setStatus({ kind: "ready", version: pinnedVersion(), binaryPath: p });
           return this.status;
         }
       } catch {
-        /* marker present but binary missing — fall through to a clean reinstall */
+        /* marker present but binary missing/outside dir — fall through to a clean reinstall */
       }
     }
 
@@ -262,7 +272,13 @@ async function downloadAndVerify(
       // it's an unhandled 'error' on the stream and takes down the main process
       // (there is no global uncaughtException handler). We surface it into the
       // attempt's catch instead. Mirrors ChromiumBootstrap's stream.on("error").
+      // Capture the 'close' event upfront so we don't miss it if the stream
+      // errors and closes while reader.read() is pending. If we attached the
+      // listener only in the finally block, the event would have already fired
+      // and once(out, "close") would hang forever.
+      let streamClosed = false;
       let streamErr: Error | null = null;
+      out.once("close", () => { streamClosed = true; });
       out.on("error", (e: Error) => {
         streamErr = e;
       });
@@ -280,9 +296,8 @@ async function downloadAndVerify(
         }
       } finally {
         out.end();
-        // 'close' still fires after 'error'; swallow a possible rejection here
-        // since streamErr is checked explicitly below.
-        await once(out, "close").catch(() => {});
+        // Only wait for 'close' if it hasn't fired yet.
+        if (!streamClosed) await once(out, "close").catch(() => {});
       }
       if (streamErr) throw streamErr;
 

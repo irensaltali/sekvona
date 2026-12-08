@@ -101,9 +101,16 @@ export function parseBindingsDocument(raw: unknown): BindingsDocument {
 
 export interface BindingsSyncDeps {
   readonly service: GatewayService;
+  /** This device's own ID, used to verify backup ownership before applying.
+   *  When omitted the signer check is skipped (legacy callers). */
+  readonly deviceId?: string;
 }
 
 export class BindingsSync {
+  /** True while restoreOwn() is applying changes — suppresses push() so the
+   *  partially-restored state doesn't overwrite the backup mid-restore. */
+  private restoring = false;
+
   constructor(private readonly deps: BindingsSyncDeps) {}
 
   /** Project the live binding store onto the portable backup shape. */
@@ -116,8 +123,11 @@ export class BindingsSync {
   /**
    * Publish this device's bindings. Best-effort: the local store is
    * authoritative, so a bucket problem must never block linking a folder.
+   * No-ops while restoreOwn() is in progress to avoid overwriting the backup
+   * with a partial intermediate state.
    */
   async push(): Promise<boolean> {
+    if (this.restoring) return false;
     const doc = await this.snapshot();
     const result = await this.deps.service
       .publishDocument("device", BINDINGS_DOCUMENT, doc as unknown as JsonValue)
@@ -154,42 +164,63 @@ export class BindingsSync {
       };
     }
 
+    // Require that the backup was signed by this device. The document store
+    // only checks that the signer is trusted — it does not require that the
+    // signer is the slot owner — so without this check a trusted peer could
+    // publish a "device" document that overwrites our bindings on restore.
+    if (this.deps.deviceId && read.document.deviceId !== this.deps.deviceId) {
+      return {
+        restored: [],
+        skipped: [],
+        approvedEnv: [],
+        reason: "rejected",
+        rejection: "backup signer does not match this device",
+      };
+    }
+
     const doc = parseBindingsDocument(read.document.value);
     const restored: BindingBackup[] = [];
     const skipped: Array<{ binding: BindingBackup; reason: string }> = [];
 
-    // Approvals first: a folder's servers may reference names that must resolve
-    // before the install is meaningful.
-    for (const name of doc.approvedEnv) {
-      await this.deps.service.approveEnvName(name).catch(() => undefined);
-    }
+    // Suppress push() while applying so each intermediate bindings-changed
+    // callback doesn't overwrite the backup with a partial state.
+    this.restoring = true;
+    try {
+      // Approvals first: a folder's servers may reference names that must resolve
+      // before the install is meaningful.
+      for (const name of doc.approvedEnv) {
+        await this.deps.service.approveEnvName(name).catch(() => undefined);
+      }
 
-    for (const binding of doc.bindings) {
-      if (binding.agents.length === 0) {
-        skipped.push({ binding, reason: "no agents were selected for this folder" });
-        continue;
+      for (const binding of doc.bindings) {
+        if (binding.agents.length === 0) {
+          skipped.push({ binding, reason: "no agents were selected for this folder" });
+          continue;
+        }
+        if (this.deps.service.configOf(binding.projectId) === null) {
+          skipped.push({
+            binding,
+            reason: `project ${binding.projectId} is not on this device`,
+          });
+          continue;
+        }
+        if (!directoryUsable(binding.directory)) {
+          skipped.push({ binding, reason: "the folder no longer exists on this device" });
+          continue;
+        }
+        try {
+          await this.deps.service.setDirectoryAgents(
+            binding.projectId,
+            binding.directory,
+            binding.agents,
+          );
+          restored.push(binding);
+        } catch (err) {
+          skipped.push({ binding, reason: (err as Error).message });
+        }
       }
-      if (this.deps.service.configOf(binding.projectId) === null) {
-        skipped.push({
-          binding,
-          reason: `project ${binding.projectId} is not on this device`,
-        });
-        continue;
-      }
-      if (!directoryUsable(binding.directory)) {
-        skipped.push({ binding, reason: "the folder no longer exists on this device" });
-        continue;
-      }
-      try {
-        await this.deps.service.setDirectoryAgents(
-          binding.projectId,
-          binding.directory,
-          binding.agents,
-        );
-        restored.push(binding);
-      } catch (err) {
-        skipped.push({ binding, reason: (err as Error).message });
-      }
+    } finally {
+      this.restoring = false;
     }
 
     return { restored, skipped, approvedEnv: doc.approvedEnv };
