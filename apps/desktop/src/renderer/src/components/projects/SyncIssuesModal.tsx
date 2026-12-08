@@ -102,7 +102,7 @@ export function SyncIssuesModal({
     async (c: ConflictView) => {
       const confirmed = await confirm({
         title: `Discard this device’s version of ${c.projectId}?`,
-        body: "All stored edits for this project are discarded — including any you have not reviewed. The version currently in the cloud is accepted for every conflict in this project.",
+        body: "All stored edits for this project are discarded — including any you have not reviewed. This cannot be recovered. The version currently in the cloud is accepted for every conflict in this project.",
         confirmLabel: "Discard my version",
         destructive: true,
       });
