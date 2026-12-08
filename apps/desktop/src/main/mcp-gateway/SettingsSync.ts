@@ -60,18 +60,38 @@ export interface SettingsPullOutcome {
 export class SettingsSync {
   /** Last snapshot published, so an unchanged save does not burn a revision. */
   private lastPublished: SharedSettings | null = null;
+  /** Serialization chain: at most one push in-flight at a time. */
+  private pushChain: Promise<boolean> = Promise.resolve(false);
+  /** Next value to push once the in-flight push completes; null = none pending. */
+  private pendingPush: SharedSettings | null = null;
 
   constructor(private readonly deps: SettingsSyncDeps) {}
 
   /**
    * Publish the shared subset if it differs from the last thing we published.
    *
+   * Serializes concurrent calls: only one write is in-flight at a time and the
+   * latest value is used, so two rapid saves cannot both pick up the same
+   * revision and cause stale-snapshot caching on conflict.
+   *
    * Returns true when a write was attempted. Failures are swallowed: settings are
    * authoritative locally, so a bucket problem must never block a preference
    * change, and the next pass will pick it up.
    */
-  async push(): Promise<boolean> {
+  push(): Promise<boolean> {
     const shared = toSharedSettings(this.deps.getSettings());
+    // Always record the latest desired value so the trailing write uses it.
+    this.pendingPush = shared;
+    // Chain the actual write after the current in-flight one. The chain never
+    // rejects so callers don't need to catch it, but we return the result.
+    this.pushChain = this.pushChain.then(() => this._doPush()).catch(() => false);
+    return this.pushChain;
+  }
+
+  private async _doPush(): Promise<boolean> {
+    const shared = this.pendingPush;
+    this.pendingPush = null;
+    if (shared === null) return false;
     if (this.lastPublished !== null && sharedSettingsEqual(this.lastPublished, shared)) {
       return false;
     }
