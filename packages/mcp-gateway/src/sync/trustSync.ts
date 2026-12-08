@@ -403,8 +403,7 @@ export class TrustRegistrySync {
     // Validate ALL entry keys (format, length, id↔key binding) before signing
     // so a malformed or mismatched key cannot be committed even if the
     // self-signature over the signer's own entry happens to pass.
-    for (let i = 0; i < entries.length; i++) {
-      const e = entries[i];
+    entries.forEach((e, i) => {
       if (typeof e.publicKeyHex !== "string" || !/^[0-9a-f]{64}$/.test(e.publicKeyHex)) {
         throw new TrustSyncError(`entry ${i} has invalid publicKeyHex`, "malformed");
       }
@@ -418,7 +417,7 @@ export class TrustRegistrySync {
           "malformed",
         );
       }
-    }
+    });
     const current = await this.fetch();
     if (current === null) {
       throw new TrustSyncError("no registry to update; bootstrap first", "not-found");
