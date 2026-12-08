@@ -1036,11 +1036,18 @@ export class ProjectSyncCoordinator {
       try {
         const tombstone = await this.readTombstone(projectId);
         const head = await this.readHeadResilient(projectId);
-        const headRevision = head?.kind === "ok" ? head.record.envelope.revision : 0;
+        // Use the cryptographically verified head revision for the tombstone
+        // comparison. Using the raw envelope revision without verification lets
+        // an unverified/forged head revision suppress a legitimate deletion.
+        const verifiedHeadRevision = (() => {
+          if (head?.kind !== "ok") return 0;
+          const result = this.verifyRecord(projectId, head.record, registry);
+          return "revision" in result ? result.revision : 0;
+        })();
 
         // Newest record wins. A deletion at or above the head revision means the
         // project is gone; a later re-publish resurrects it.
-        if (tombstone !== null && tombstone.revision >= headRevision) {
+        if (tombstone !== null && tombstone.revision >= verifiedHeadRevision) {
           try {
             // A local draft may intentionally recreate a previously deleted project.
             // Return that exact deletion to the caller while still rejecting older records.

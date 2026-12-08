@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readdir, readFile, rm, stat } from "node:fs/promises";
+import { readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import type { ExtensionConfig } from "@multizen/types";
 
@@ -18,7 +18,12 @@ const STALE_STAGING_MS = 5 * 60 * 1000;
 
 /** Absolute directory of a shared store entry, keyed by extension id + version. */
 export function storeEntryDir(storeRoot: string, id: string, version: string): string {
-  return join(storeRoot, id, version || "0");
+  const safeVersion = version || "0";
+  // Reject path traversal in the version component before it reaches the filesystem.
+  if (safeVersion.includes("/") || safeVersion.includes("\\") || safeVersion.includes("..")) {
+    throw new Error(`Extension version contains unsafe path characters: ${JSON.stringify(safeVersion)}`);
+  }
+  return join(storeRoot, id, safeVersion);
 }
 
 /** Icons above this are ignored — a real extension icon is a few KB, so this

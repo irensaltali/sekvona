@@ -458,7 +458,7 @@ export class S3Coordinator {
     assertSafeProfileId(profileId);
     await this.ensureWritable();
     const { result } = await this.runCas<ReviveResult>(profileId, (loaded) =>
-      this.applyRevive(loaded, operationId),
+      this.applyRevive(loaded, operationId, tombstoneGeneration),
     );
     return result;
   }
