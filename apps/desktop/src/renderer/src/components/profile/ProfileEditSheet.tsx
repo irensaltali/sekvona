@@ -188,12 +188,15 @@ export function ProfileEditSheet({ profile, isRunning = false, onSaved }: Props)
   }, [form]);
 
   // Flush a pending, valid change on unmount so closing never drops the last
-  // edit. Chain onSaved so the profile list re-reads AFTER the write lands —
-  // otherwise a close-within-debounce leaves the card showing the stale value.
+  // edit. Compare against submittedRef (last *submitted* value) rather than
+  // savedRef (last *acknowledged* value): if A is saved, B is in-flight, and
+  // the user reverts to A and closes before B responds, we must still flush A
+  // because savedRef still holds the initial snapshot.
   useEffect(() => {
     return () => {
       const { form: f, id } = latestRef.current;
-      if (JSON.stringify(f) !== savedRef.current && !validate(f)) {
+      const serialized = JSON.stringify(f);
+      if (serialized !== submittedRef.current && !validate(f)) {
         void window.multizen.profiles
           .update(id, toPatch(f))
           .then(() => onSavedRef.current?.())
@@ -378,7 +381,9 @@ export function ProfileEditSheet({ profile, isRunning = false, onSaved }: Props)
         )}
 
         {section === "sync" && (
-          <ProfileSyncSection profileId={profile.id} profileName={profile.name} />
+          // key ensures internal state resets when switching to a different profile
+          // rather than reusing stale data from the previous one.
+          <ProfileSyncSection key={profile.id} profileId={profile.id} profileName={profile.name} />
         )}
 
         {section === "fingerprint" && (
