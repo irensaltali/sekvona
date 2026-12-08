@@ -82,9 +82,20 @@ export function SyncIssuesModal({
         confirmLabel: "Publish my version",
       });
       if (!confirmed) return;
+      // Verify the conflict is still at the same revision before resolving.
+      const fresh = await window.multizen.gateway.conflicts();
+      if (!fresh.ok) { setError(fresh.error.message); return; }
+      const still = fresh.value.find(
+        (x) => x.projectId === c.projectId && x.remoteRevision === c.remoteRevision,
+      );
+      if (!still) {
+        setError(`Conflict for ${c.projectId} changed — please review and try again.`);
+        await load();
+        return;
+      }
       await run(() => window.multizen.gateway.resolveConflicts(c.projectId, "mine"));
     },
-    [run],
+    [run, load],
   );
 
   const keepTheirs = useCallback(
@@ -96,9 +107,20 @@ export function SyncIssuesModal({
         destructive: true,
       });
       if (!confirmed) return;
+      // Verify the conflict is still at the same revision before resolving.
+      const fresh = await window.multizen.gateway.conflicts();
+      if (!fresh.ok) { setError(fresh.error.message); return; }
+      const still = fresh.value.find(
+        (x) => x.projectId === c.projectId && x.remoteRevision === c.remoteRevision,
+      );
+      if (!still) {
+        setError(`Conflict for ${c.projectId} changed — please review and try again.`);
+        await load();
+        return;
+      }
       await run(() => window.multizen.gateway.resolveConflicts(c.projectId, "theirs"));
     },
-    [run],
+    [run, load],
   );
 
   const nothing =
