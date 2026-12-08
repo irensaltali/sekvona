@@ -1,6 +1,6 @@
 import { app } from "electron";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { LinuxSandboxState } from "@multizen/settings-store";
@@ -149,13 +149,24 @@ export function attachPathForCache(cacheDir: string): string {
   return join(cacheDir, "**", "chrome");
 }
 
+/** Escape AppArmor special metacharacters in a path for use in a profile rule. */
+function escapeAppArmorPath(p: string): string {
+  // AppArmor treats spaces as token separators in attach rules; quote the path.
+  // Also escape backslashes and double-quotes inside the quoted string.
+  if (/[\s"\\{},[\]^*?!@#&|]/.test(p)) {
+    return `"${p.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  }
+  return p;
+}
+
 /** Canonical profile text. Must match the installer script's template exactly. */
 export function buildProfileText(attachPath: string): string {
+  const safeAttach = escapeAppArmorPath(attachPath);
   return [
     "abi <abi/4.0>,",
     "include <tunables/global>",
     "",
-    `profile ${PROFILE_NAME} ${attachPath} flags=(unconfined) {`,
+    `profile ${PROFILE_NAME} ${safeAttach} flags=(unconfined) {`,
     "  userns,",
     "}",
   ].join("\n");
@@ -164,7 +175,9 @@ export function buildProfileText(attachPath: string): string {
 /** The manual `sudo` alternative shown when automatic setup can't run. */
 export function buildManualCommand(attachPath: string): string {
   const body = buildProfileText(attachPath).replace(/'/g, `'\\''`);
-  return `printf '%s\\n' '${body}' | sudo tee ${PROFILE_FILE} >/dev/null && sudo apparmor_parser -r ${PROFILE_FILE}`;
+  // Quote the profile file path to handle spaces in PROFILE_FILE.
+  const safeFile = PROFILE_FILE.replace(/'/g, `'\\''`);
+  return `printf '%s\\n' '${body}' | sudo tee '${safeFile}' >/dev/null && sudo apparmor_parser -r '${safeFile}'`;
 }
 
 /** Map a pkexec/script exit to a failure reason. */
@@ -220,6 +233,9 @@ export function verifyActive(binaryPath: string, cacheDir: string): boolean {
  * shipped AppImage (read-only squashfs mount) and would hold for a root-owned
  * .deb/.rpm install; an extracted-then-run AppImage or dev tree is NOT a
  * trusted location for the elevated path. We ship AppImage only today.
+ *
+ * We also verify that the resolved path is not world-writable before passing
+ * it to pkexec; a world-writable script could be replaced by a local attacker.
  */
 function resolveScriptPath(): string | null {
   const candidates = app.isPackaged
@@ -233,7 +249,17 @@ function resolveScriptPath(): string | null {
           "../../resources/linux/install-apparmor-profile.sh",
         ),
       ];
-  return candidates.find((c) => existsSync(c)) ?? null;
+  const candidate = candidates.find((c) => existsSync(c));
+  if (!candidate) return null;
+  try {
+    // Reject the script if it is world-writable: a local attacker could then
+    // replace it with arbitrary root-executing code before pkexec is called.
+    // S_IWOTH = 0o002
+    if (statSync(candidate).mode & 0o002) return null;
+  } catch {
+    return null;
+  }
+  return candidate;
 }
 
 /** Whether `apparmor_parser -Q -K` accepts the rule (no root, no kernel load). */
@@ -323,8 +349,8 @@ export async function runInstall(attachPath: string): Promise<SetupResult> {
 
 export class LinuxSandboxManager {
   private readonly deps: LinuxSandboxDeps;
-  /** Collapses concurrent first-launch setups onto one prompt/elevation. */
-  private inFlight: Promise<SandboxDecision> | null = null;
+  /** Collapses concurrent first-launch setups onto one prompt/elevation, keyed by binary path. */
+  private inFlight = new Map<string, Promise<SandboxDecision>>();
   /**
    * Engine binaries whose sandbox was expected active but failed to start this
    * session (the crash backstop fired). We stop trusting verifyActive for them
@@ -387,13 +413,16 @@ export class LinuxSandboxManager {
     // later windowed launch still offers setup (R16/AC18).
     if (!this.deps.hasWindow()) return { noSandbox: true };
 
-    // Single-flight: one gate + prompt + install at a time; concurrent launches
-    // await the same result (R10/AC12).
-    if (this.inFlight) return this.inFlight;
-    this.inFlight = this.runSetupFlow(ctx.binaryPath, cacheDir).finally(() => {
-      this.inFlight = null;
+    // Single-flight per binary: one gate + prompt + install at a time; concurrent launches
+    // await the same result (R10/AC12). Keyed by binaryPath so decisions for one
+    // binary don't bleed into another binary's eligibility check.
+    const existing = this.inFlight.get(ctx.binaryPath);
+    if (existing) return existing;
+    const p = this.runSetupFlow(ctx.binaryPath, cacheDir).finally(() => {
+      this.inFlight.delete(ctx.binaryPath);
     });
-    return this.inFlight;
+    this.inFlight.set(ctx.binaryPath, p);
+    return p;
   }
 
   /** The gate → prompt → install flow. Caller guarantees a window exists. */
