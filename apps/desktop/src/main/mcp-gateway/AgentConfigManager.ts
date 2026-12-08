@@ -312,10 +312,20 @@ export class AgentConfigManager {
     // Snapshot ownedKeys before async operations so a concurrent modification
     // cannot change what keys this call believes it owns.
     const ownedKeys = [...row.ownedKeys];
+    const nextOwnedKeys = desired.map((d) => d.key);
     try {
       // `directory` is already the stored canonical path; re-canonicalizing it
       // here could follow a replacement symlink to a different workspace.
       const target = await resolveTargetPath(directory, adapter.relativePath);
+      // Persist the intended ownership BEFORE writing the config file so that
+      // a crash between the two leaves the store knowing which keys were (or
+      // were about to be) written — enabling cleanup on the next run rather
+      // than leaving orphaned entries with no ownership record.
+      await this.deps.workspaces.updateAgentState(projectId, directory, row.agent, {
+        ownedKeys: nextOwnedKeys,
+        status: "out-of-date",
+        error: undefined,
+      });
       const result = await this.deps.transactor.apply(target, (current) =>
         adapter.render({
           projectId,
@@ -324,9 +334,9 @@ export class AgentConfigManager {
           ownedKeys,
         }),
       );
+      // Ownership is now durable; record the full success state.
       await this.deps.workspaces.updateAgentState(projectId, directory, row.agent, {
-        // Ownership now reflects exactly what we just wrote.
-        ownedKeys: desired.map((d) => d.key),
+        ownedKeys: nextOwnedKeys,
         desiredHash: hashDesired(desired),
         fileHash: result.fileHash,
         lastInstalledAt: this.now(),

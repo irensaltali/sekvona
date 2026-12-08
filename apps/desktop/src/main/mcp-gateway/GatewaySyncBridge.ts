@@ -83,16 +83,28 @@ export class GatewaySyncBridge {
     return res?.registry ?? null;
   }
 
-  /** Approve (trust) a device by publishing a signed registry update. */
+  /**
+   * Approve (trust) a device by publishing a signed registry update.
+   *
+   * Pass `baseEtag` from the same {@link fetchTrustRegistry} call that
+   * produced `entries`. This ties the CAS to the registry revision that was
+   * read when building the entry list: if another admin commits a revocation
+   * in the interval between that read and this call, `update` throws
+   * `conflict` and the caller must re-fetch and recompute rather than
+   * silently overwriting the intermediate update.
+   *
+   * When `baseEtag` is omitted the method falls back to a fresh fetch,
+   * which still closes the window inside `update` itself but leaves the
+   * wider caller-read → approve window unguarded.
+   */
   async approveDevice(
     entries: Parameters<TrustRegistrySync["update"]>[1],
+    baseEtag?: string,
   ): Promise<TrustRegistry> {
-    // Fetch the current registry to capture its etag before calling update.
-    // Passing baseEtag causes update() to reject if a concurrent admin
-    // committed a revocation between this fetch and the CAS write, preventing
-    // that revocation from being silently overwritten.
-    const current = await this.trust.fetch();
-    return this.trust.update(this.config.signingKey, entries, current?.etag);
+    // If the caller did not supply an etag, fetch to get the current one so
+    // that update()'s baseEtag guard is still active for the fetch→CAS window.
+    const etag = baseEtag ?? (await this.trust.fetch())?.etag;
+    return this.trust.update(this.config.signingKey, entries, etag);
   }
 
   /**
