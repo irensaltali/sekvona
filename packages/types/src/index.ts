@@ -175,7 +175,8 @@ export interface ExtensionConfig {
   scope: "shared" | "profile";
   /** Install directory relative to the profile's dataDir (e.g. "extensions/<uuid>").
    *  Used only for scope "profile" (legacy / local); "" for shared entries.
-   *  Must be a relative path with no leading slash and no ".." traversal segments. */
+   *  Must be a relative path with no leading slash and no ".." traversal segments.
+   *  Always validate with {@link assertSafeExtensionDir} before joining to a root. */
   dir: string;
   /** How it was added. */
   source: "web-store" | "file" | "folder";
