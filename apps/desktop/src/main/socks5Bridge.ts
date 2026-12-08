@@ -37,6 +37,9 @@ interface BridgeHandle {
 }
 
 const byProfile = new Map<ProfileId, BridgeHandle>();
+/** Per-profile in-flight start promises — prevents concurrent startBridgeForProfile
+ *  calls from each binding a port and leaving the overwritten listener untracked. */
+const startingByProfile = new Map<ProfileId, Promise<string>>();
 
 /** Rate-limit the per-request bridge failure logs. A dead/blocked upstream
  *  proxy fails EVERY CONNECT (e.g. "403 Forbidden"), which floods stderr with
@@ -56,9 +59,21 @@ export async function startBridgeForProfile(
   const existing = byProfile.get(profileId);
   if (existing) return `socks5://127.0.0.1:${existing.port}`;
 
-  const handle = await startBridge(upstream);
-  byProfile.set(profileId, handle);
-  return `socks5://127.0.0.1:${handle.port}`;
+  // Serialize concurrent starts: two callers racing here would each bind a port
+  // and the second handle would be lost, creating an untracked listener.
+  const inFlight = startingByProfile.get(profileId);
+  if (inFlight) return inFlight;
+
+  const promise = startBridge(upstream).then((handle) => {
+    byProfile.set(profileId, handle);
+    startingByProfile.delete(profileId);
+    return `socks5://127.0.0.1:${handle.port}`;
+  }).catch((err) => {
+    startingByProfile.delete(profileId);
+    throw err;
+  });
+  startingByProfile.set(profileId, promise);
+  return promise;
 }
 
 export async function stopBridgeForProfile(profileId: ProfileId): Promise<void> {
@@ -167,7 +182,24 @@ async function handleSocksClient(
   } else if (atyp === 0x03) {
     const lenByte = await reader.read(1);
     const len = lenByte[0] ?? 0;
+    if (len === 0) {
+      client.write(replyBuffer(0x04)); // host unreachable
+      client.end();
+      return;
+    }
     const nameBuf = await reader.read(len);
+    // Validate that every byte is a printable ASCII character (0x20–0x7E).
+    // The raw bytes may have the high bit set (non-ASCII), which Node's ASCII
+    // decoder silently masks; a crafted domain with control characters or
+    // embedded nulls could slip through into the HTTP CONNECT line otherwise.
+    for (let i = 0; i < nameBuf.length; i++) {
+      const b = nameBuf[i] ?? 0;
+      if (b < 0x20 || b > 0x7e) {
+        client.write(replyBuffer(0x04));
+        client.end();
+        return;
+      }
+    }
     targetHost = nameBuf.toString("ascii");
   } else if (atyp === 0x04) {
     const b = await reader.read(16);
