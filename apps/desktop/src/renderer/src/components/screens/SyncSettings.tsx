@@ -231,29 +231,34 @@ export function SyncSettings(): JSX.Element {
           value={config.s3Endpoint}
           onCommit={(v) => void patch({ s3Endpoint: v })}
           placeholder="s3.example.com"
+          disabled={testing || saving}
         />
         <TextField
           label="Region"
           value={config.s3Region}
           onCommit={(v) => void patch({ s3Region: v })}
           placeholder="auto"
+          disabled={testing || saving}
         />
         <TextField
           label="Bucket"
           value={config.s3Bucket}
           onCommit={(v) => void patch({ s3Bucket: v })}
+          disabled={testing || saving}
         />
         <TextField
           label="Backup data prefix"
           value={config.s3Prefix}
           onCommit={(v) => void patch({ s3Prefix: v })}
           placeholder="profiles/"
+          disabled={testing || saving}
         />
         <TextField
           label="Control prefix"
           value={config.controlPrefix}
           onCommit={(v) => void patch({ controlPrefix: v })}
           placeholder="sekvona-control"
+          disabled={testing || saving}
         />
         <TextField
           label="Lease TTL (ms)"
@@ -263,6 +268,7 @@ export function SyncSettings(): JSX.Element {
             if (Number.isInteger(n) && n > 0) void patch({ leaseTtlMs: n });
           }}
           placeholder="60000"
+          disabled={testing || saving}
         />
         <TextField
           label="Renewal interval (ms)"
@@ -272,6 +278,7 @@ export function SyncSettings(): JSX.Element {
             if (Number.isInteger(n) && n > 0) void patch({ renewalMs: n });
           }}
           placeholder="15000"
+          disabled={testing || saving}
         />
         <TextField
           label="Clock-skew safety (ms)"
@@ -281,11 +288,13 @@ export function SyncSettings(): JSX.Element {
             if (Number.isInteger(n) && n > 0) void patch({ clockSkewSafetyMs: n });
           }}
           placeholder="10000"
+          disabled={testing || saving}
         />
         <TextField
           label="Device name"
           value={config.deviceDisplayName}
           onCommit={(v) => void patch({ deviceDisplayName: v })}
+          disabled={testing || saving}
         />
       </div>
 
