@@ -331,7 +331,9 @@ export function SyncSettings(): JSX.Element {
                   style={{ boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.08)" }}
                 />
               </div>
-              <Button size="sm" variant="secondary" onClick={() => void saveSecret(f.kind)}>
+              <Button size="sm" variant="secondary" onClick={() => void saveSecret(f.kind)}
+                disabled={present === true && (secretDrafts[f.kind] ?? "").length === 0}
+              >
                 Save
               </Button>
             </div>
@@ -470,7 +472,7 @@ export function SyncSettings(): JSX.Element {
                 size="sm"
                 variant="secondary"
                 onClick={() => void connectExisting()}
-                disabled={connecting || !connectId.trim() || !config.enabled}
+                disabled={connecting || saving || !connectId.trim() || !config.enabled}
               >
                 {connecting ? "Connecting…" : "Connect"}
               </Button>
