@@ -223,6 +223,19 @@ jobs:
         run: |
           VERSION="$(node -p "require('./apps/desktop/package.json').version")"
           node scripts/collect-release.mjs release-input release-assets "$VERSION"
+      - name: Verify release tag still points to expected commit
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          EXPECTED_SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          ACTUAL_SHA="$(git ls-remote origin "refs/tags/$RELEASE_TAG^{}" 2>/dev/null | awk '{print $1}' || true)"
+          if [ -z "$ACTUAL_SHA" ]; then
+            ACTUAL_SHA="$(git ls-remote origin "refs/tags/$RELEASE_TAG" | awk '{print $1}')"
+          fi
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "::error::Release tag $RELEASE_TAG moved: expected $EXPECTED_SHA but found $ACTUAL_SHA. Aborting to prevent publishing binaries for wrong commit."
+            exit 1
+          fi
       - name: Publish complete release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -101,6 +101,12 @@ export type RestoreDecision =
 export function decideRestore(state: ProfileSyncState, remoteRevision: Revision): RestoreDecision {
   if (!state.syncEnabled) return { action: "skip" };
   if (remoteRevision <= state.localRevision) return { action: "skip" };
+  if (state.dirty && remoteRevision <= state.baseRevision) {
+    // Remote advanced past localRevision but not past baseRevision: our unpublished
+    // edits are still ahead of the remote. decideLaunch keeps the local copy in
+    // this case; skip the restore so we don't overwrite those pending changes.
+    return { action: "skip" };
+  }
   if (state.dirty && remoteRevision > state.baseRevision) {
     return {
       action: "blocked",

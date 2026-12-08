@@ -559,7 +559,13 @@ export function parseCredentialsDocument(raw: unknown): CredentialsDocument {
       "malformed",
     );
   }
-  if (r.bundle === null || r.bundle === undefined) {
+  if (!("bundle" in r)) {
+    throw new CredentialBundleError(
+      "credentials document is missing required 'bundle' field",
+      "malformed",
+    );
+  }
+  if (r.bundle === null) {
     return { version: CREDENTIALS_DOCUMENT_VERSION, bundle: null };
   }
   return {

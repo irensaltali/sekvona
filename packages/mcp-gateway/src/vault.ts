@@ -62,13 +62,20 @@ export function deviceIdFromPublicKey(publicKeyHex: PublicKeyHex): string {
 export class InMemoryVault implements KeyVault {
   private cached: SigningKey | null = null;
 
-  constructor(private readonly seed?: { privateKeyPem: string }) {}
+  private seed?: { privateKeyPem: string };
+
+  constructor(seed?: { privateKeyPem: string }) {
+    this.seed = seed;
+  }
 
   async getOrCreateSigningKey(): Promise<SigningKey> {
     if (this.cached) return this.cached;
-    const priv: KeyObject = this.seed
-      ? createPrivateKey(this.seed.privateKeyPem)
+    const pem = this.seed?.privateKeyPem;
+    const priv: KeyObject = pem
+      ? createPrivateKey(pem)
       : generateKeyPairSync("ed25519").privateKey;
+    // Clear the seed so the raw PEM is not retained in memory after import.
+    this.seed = undefined;
     const pub = createPublicKey(priv);
     const publicKeyHex = publicKeyHexFrom(pub);
     const deviceId = deviceIdFromPublicKey(publicKeyHex);

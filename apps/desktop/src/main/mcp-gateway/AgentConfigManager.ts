@@ -104,30 +104,26 @@ export class AgentConfigManager {
     const canonical = await canonicalizeWorkspace(directory);
     const { removed } = await this.deps.workspaces.setAgents(projectId, canonical, agents);
 
-    // Clean up de-selected agents first. A failure here is reported but does not
-    // block the new selection from installing; the operator is told which file
-    // still holds Sekvona entries.
-    const cleanupFailures: InstallFailure[] = [];
+    // Clean up de-selected agents before installing the new selection. Any
+    // cleanup failure is thrown immediately — it is never silently swallowed —
+    // so the operator is told exactly which file still holds Sekvona entries.
     for (const row of removed) {
       const failure = await this.uninstallOne(projectId, canonical, row);
-      if (failure) cleanupFailures.push(failure);
-    }
-
-    const view = await this.installDirectory(projectId, canonical);
-    if (cleanupFailures.length > 0) {
-      // Surface the cleanup problem on the agents that are still selected is
-      // wrong; instead re-add a row-less error entry is not representable. Throw
-      // only when nothing installed, otherwise the view already tells the story.
-      if (view.agents.length === 0) {
-        const first = cleanupFailures[0] as InstallFailure;
+      if (failure) {
+        // Persist the failure state (already done inside uninstallOne) and
+        // surface it; do not proceed to install with a half-cleaned workspace.
         throw new ConfigFileError(
-          `could not remove Sekvona entries from ${first.agent}: ${first.message}`,
+          `could not remove Sekvona entries from ${failure.agent}: ${failure.message}`,
           "io",
-          first.hint,
+          failure.hint,
         );
       }
+      // Cleanup confirmed: drop the now-empty row from the durable store so
+      // ownedKeys [] is not mistaken for "installed nothing" on a future read.
+      await this.deps.workspaces.dropAgent(projectId, canonical, row.agent);
     }
-    return view;
+
+    return this.installDirectory(projectId, canonical);
   }
 
   /**

@@ -19,8 +19,10 @@ const STALE_STAGING_MS = 5 * 60 * 1000;
 /** Absolute directory of a shared store entry, keyed by extension id + version. */
 export function storeEntryDir(storeRoot: string, id: string, version: string): string {
   const safeVersion = version || "0";
-  // Reject path traversal in the version component before it reaches the filesystem.
-  if (safeVersion.includes("/") || safeVersion.includes("\\") || safeVersion.includes("..")) {
+  // Allow only characters that are unambiguously safe as a path component.
+  // A denylist (checking for '/', '\\', '..') can be bypassed by other
+  // special characters; an allowlist is strictly safer.
+  if (!/^[A-Za-z0-9._-]+$/.test(safeVersion)) {
     throw new Error(`Extension version contains unsafe path characters: ${JSON.stringify(safeVersion)}`);
   }
   return join(storeRoot, id, safeVersion);

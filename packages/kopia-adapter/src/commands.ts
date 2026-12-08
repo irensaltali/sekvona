@@ -319,7 +319,7 @@ export function buildSnapshotRestoreArgs(
  * bounded 6..128 chars. This intentionally rejects anything with a leading `-`,
  * whitespace, path separators, `:` or control characters.
  */
-const SNAPSHOT_ID_RE = /^[A-Za-z]?[0-9a-fA-F]{6,127}$/;
+const SNAPSHOT_ID_RE = /^[0-9a-f]{64}$/;
 
 export class SnapshotIdValidationError extends Error {
   constructor(message: string) {
