@@ -443,6 +443,22 @@ export class ChromiumBootstrap extends EventEmitter {
         "Could not locate Chromium binary in extracted bundle — CloakBrowser archive layout changed?",
       );
     }
+    // Containment check: the located binary must resolve inside the extraction
+    // staging directory. A malicious archive with ../ entries or symlinks
+    // pointing outside could otherwise place the executable outside cacheDir.
+    {
+      const resolvedBinary = resolvePath(binaryPath);
+      const resolvedTmpExtract = resolvePath(tmpExtract);
+      if (
+        !resolvedBinary.startsWith(resolvedTmpExtract + pathSep) &&
+        resolvedBinary !== resolvedTmpExtract
+      ) {
+        await rm(tmpExtract, { recursive: true, force: true });
+        throw new Error(
+          `Binary path escapes extraction directory (${resolvedBinary}) — archive may be malicious`,
+        );
+      }
+    }
     // Make executable on POSIX. Chrome for Testing usually preserves
     // perms in its zip but not always.
     if (process.platform !== "win32") {
@@ -479,13 +495,18 @@ export class ChromiumBootstrap extends EventEmitter {
     // window where versionDir doesn't exist is eliminated, then atomically
     // rename to the final name. This avoids deleting a running install.
     await rename(tmpExtract, partialMark);
-    // Only remove the existing versionDir when it is NOT the running version —
-    // a background stage must never evict what the current session is using.
+    // Only remove the existing versionDir when no live browser is using it.
+    // runningVersion() reflects the in-memory "ready" status, but liveVersionRefs
+    // tracks every version that has an open browser process (including ones that
+    // were staged out of readiness while the browser was still running).
+    const inUse = new Set<string>();
     const running = this.runningVersion();
-    if (existsSync(versionDir) && versionDir !== join(this.cacheDir, running ?? "")) {
+    if (running) inUse.add(join(this.cacheDir, running));
+    for (const v of this.liveVersionRefs.keys()) inUse.add(join(this.cacheDir, v));
+    if (existsSync(versionDir) && !inUse.has(versionDir)) {
       await rm(versionDir, { recursive: true, force: true });
     } else if (existsSync(versionDir)) {
-      // Running version — keep it, discard the new staging.
+      // In-use version — keep it, discard the new staging.
       await rm(partialMark, { recursive: true, force: true });
     }
     if (!existsSync(versionDir)) {
