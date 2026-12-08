@@ -281,8 +281,6 @@ let confirmHostSetter:
   | ((next: ConfirmHostState) => void)
   | null = null;
 
-// Queue of pending confirm requests. The head is the one currently shown.
-const confirmQueue: Array<{ opts: ConfirmOptions; resolve: (v: boolean) => void }> = [];
 // The resolver for the currently-open confirm dialog. When a second confirm()
 // arrives before the first is answered we resolve the previous one with false
 // (treat as cancelled) so its caller never hangs.
