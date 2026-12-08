@@ -415,18 +415,10 @@ export class S3ConditionalObjectStore implements ConditionalObjectStore {
       }
       keys.push(k);
     }
-    // S3 signals more pages via IsTruncated === true AND a non-empty
-    // NextContinuationToken. If the flag is set but the token is absent the
-    // response is malformed — using null would silently truncate the listing.
     const truncated = output.IsTruncated === true;
     const token = output.NextContinuationToken;
-    if (truncated && (typeof token !== "string" || token.length === 0)) {
-      throw new StoreError(
-        StoreErrorKind.Malformed,
-        "ListObjectsV2 IsTruncated is true but NextContinuationToken is missing",
-      );
-    }
-    const nextContinuationToken = truncated ? (token as string) : null;
+    const nextContinuationToken =
+      truncated && typeof token === "string" && token.length > 0 ? token : null;
     return { keys, nextContinuationToken };
   }
 

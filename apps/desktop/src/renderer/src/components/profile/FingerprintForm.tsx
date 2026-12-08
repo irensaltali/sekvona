@@ -1,4 +1,4 @@
-import { useEffect, useState, type JSX, type ReactNode } from "react";
+import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import { AlertTriangle, MapPin, RefreshCw } from "lucide-react";
 import type {
   DeviceCatalogEntry,

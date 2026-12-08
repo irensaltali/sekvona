@@ -287,13 +287,18 @@ export class AgentConfigManager {
     projectId: string,
     directory: string,
   ): Promise<WorkspaceBindingView> {
-    const binding = this.deps.workspaces.get(projectId, directory);
-    if (!binding) return { projectId, directory, agents: [] };
-    const desired = this.deps.desiredFor(projectId);
-    for (const row of binding.agents) {
-      await this.installOne(projectId, directory, row, desired);
-    }
-    return this.viewFor(projectId, directory);
+    // Serialize per canonical directory so concurrent reconcile calls (e.g.
+    // from an IPC request and a background sync pass) cannot interleave their
+    // ownedKeys snapshots and store updates for the same directory.
+    return this.serializeInstall(directory, async () => {
+      const binding = this.deps.workspaces.get(projectId, directory);
+      if (!binding) return { projectId, directory, agents: [] };
+      const desired = this.deps.desiredFor(projectId);
+      for (const row of binding.agents) {
+        await this.installOne(projectId, directory, row, desired);
+      }
+      return this.viewFor(projectId, directory);
+    });
   }
 
   /** Write (or clear) one agent's file, recording the outcome either way. */

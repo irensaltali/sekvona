@@ -87,7 +87,12 @@ export class GatewaySyncBridge {
   async approveDevice(
     entries: Parameters<TrustRegistrySync["update"]>[1],
   ): Promise<TrustRegistry> {
-    return this.trust.update(this.config.signingKey, entries);
+    // Fetch the current registry to capture its etag before calling update.
+    // Passing baseEtag causes update() to reject if a concurrent admin
+    // committed a revocation between this fetch and the CAS write, preventing
+    // that revocation from being silently overwritten.
+    const current = await this.trust.fetch();
+    return this.trust.update(this.config.signingKey, entries, current?.etag);
   }
 
   /**
