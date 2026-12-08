@@ -319,6 +319,9 @@ export class SyncedDocumentStore {
       }),
     };
     const encoded = encoder.encode(canonicalize(recordJson(record)));
+    if (encoded.byteLength > MAX_DOCUMENT_BYTES) {
+      throw new DocumentStoreError("serialized document record exceeds size cap", "config");
+    }
 
     const current = await this.readRaw(key);
     if (current === null) {
@@ -373,18 +376,29 @@ export class SyncedDocumentStore {
    * already decided to discard an untrusted document and rebuild it from an
    * authoritative local copy. The write still uses CAS and advances the remote
    * revision, so a concurrent update is never silently overwritten.
+   *
+   * Pass `rejectedEtag` (the etag of the record the caller already read and
+   * decided to discard). Using the caller's etag prevents a TOCTOU race where
+   * a peer publishes a valid backup between the caller's rejection and a fresh
+   * fetch here, which would otherwise silently overwrite the peer's repair.
    */
   async replaceCurrent(
     scope: DocumentScope,
     name: string,
     value: JsonValue,
     deviceId?: string,
+    rejectedEtag?: string,
   ): Promise<DocumentPublishResult> {
     const owner = scope === "device" ? (deviceId ?? this.signingKey.deviceId) : "";
     const key = this.keyFor(scope, name, scope === "device" ? owner : undefined);
     const current = await this.store.get(key);
-    const decoded = decodeRecord(current.bytes);
-    const revision = decoded.envelope.revision + 1;
+    const casEtag = rejectedEtag ?? current.etag;
+    let revision: number;
+    try {
+      revision = decodeRecord(current.bytes).envelope.revision + 1;
+    } catch {
+      revision = 1;
+    }
     const plaintext = encoder.encode(canonicalize(value));
     const hash = await this.hash(plaintext);
     const body: DocumentBody = {
@@ -406,8 +420,11 @@ export class SyncedDocumentStore {
       }),
     };
     const encoded = encoder.encode(canonicalize(recordJson(record)));
+    if (encoded.byteLength > MAX_DOCUMENT_BYTES) {
+      throw new DocumentStoreError("serialized document record exceeds size cap", "config");
+    }
     try {
-      await this.store.putCompareAndSwap(key, encoded, current.etag);
+      await this.store.putCompareAndSwap(key, encoded, casEtag);
       return { kind: "published", revision };
     } catch (err) {
       if (isStoreErrorKind(err, "PreconditionFailed", "Conflict", "NotFound")) {
