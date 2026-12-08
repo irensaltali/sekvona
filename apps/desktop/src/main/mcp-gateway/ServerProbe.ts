@@ -264,11 +264,13 @@ export async function probeServer(
 
     // Completing the handshake means telling the server we are ready. Race
     // this send against the deadline so a stalled transport does not outlive
-    // the hard ceiling; failures are routed through the catch below.
+    // the hard ceiling; failures — including ProbeTimeout — propagate to the
+    // catch below so a failed or timed-out send is treated as a connection
+    // failure rather than silently swallowed.
     await Promise.race([
       transport.send({ jsonrpc: "2.0", method: "notifications/initialized" }),
       deadline,
-    ]).catch(() => {});
+    ]);
 
     let tools: { toolCount: number; toolNames: string[] } | null = null;
     if (result.capabilities?.["tools"] !== undefined) {
