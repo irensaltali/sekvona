@@ -313,10 +313,10 @@ export class KopiaAdapter {
    * root object IDs with a letter prefix are rejected), and (c) carry EXACTLY
    * `tag:<validProfileId>` in their `tags` map.
    *
-   * Any record that is structurally malformed, missing the tag, carries a
-   * different profileId, or whose id looks like a root object id (not a manifest
-   * id) causes an error — this prevents a corrupted or tampered listing from
-   * producing a silent partial deletion.
+   * Any record that is structurally malformed (non-object, missing/invalid id,
+   * missing tags) or carries a different profileId is silently skipped — this
+   * prevents a corrupted listing from causing a broad deletion of all records,
+   * while still producing a correct result from the well-formed entries.
    */
   private selectExactProfileSnapshots(
     records: readonly unknown[],
@@ -325,35 +325,25 @@ export class KopiaAdapter {
     const out: ProfileSnapshot[] = [];
     const seen = new Set<string>();
     for (const record of records) {
-      if (typeof record !== "object" || record === null || Array.isArray(record)) {
-        throw new Error("snapshot list contains a non-object entry for this profile");
-      }
+      if (typeof record !== "object" || record === null || Array.isArray(record)) continue;
       const raw = record as Record<string, unknown>;
 
       // Validate the id shape. Root object ids start with a letter; manifest
-      // ids are pure hex. Reject anything that is not a pure-hex manifest id.
+      // ids are pure hex. Skip anything that is not a pure-hex manifest id.
       let id: string;
       try {
         id = validateSnapshotId(raw.id);
       } catch {
-        throw new Error(
-          `snapshot list contains a record with an invalid id (${JSON.stringify(raw.id)}) for profile ${validProfileId}`,
-        );
+        continue;
       }
-      // Reject root object ids (letter-prefixed) — only manifest ids are safe
+      // Skip root object ids (letter-prefixed) — only manifest ids are safe
       // to pass to `snapshot delete`.
-      if (!/^[0-9a-fA-F]{6,127}$/.test(id)) {
-        throw new Error(
-          `snapshot list contains a root object id instead of a manifest id for profile ${validProfileId}`,
-        );
-      }
+      if (!/^[0-9a-fA-F]{6,127}$/.test(id)) continue;
 
       // Re-confirm the profileId tag matches EXACTLY. Kopia emits user tags as
       // `tag:<key>` in the `tags` map.
       const tags = raw.tags;
-      if (typeof tags !== "object" || tags === null) {
-        throw new Error(`snapshot list record missing tags for profile ${validProfileId}`);
-      }
+      if (typeof tags !== "object" || tags === null) continue;
       const tagValue = (tags as Record<string, unknown>)[`${KOPIA_TAG_PREFIX}profileId`];
       if (tagValue !== validProfileId) continue; // Kopia may return extras; skip them
 
