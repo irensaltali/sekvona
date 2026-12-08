@@ -449,9 +449,31 @@ export class CdpSession {
     const { Page } = client;
     const timeoutMs = opts.timeoutMs ?? 30000;
 
-    const navigated = Page.loadEventFired();
-    await Page.navigate({ url });
-    await withTimeout(navigated, timeoutMs, `Navigation to ${url} timed out after ${timeoutMs}ms`);
+    // Navigate and wait for loadEventFired, correlating by frameId to prevent
+    // an unrelated or overlapping load from satisfying the wait.
+    const navResult = await Page.navigate({ url });
+
+    if (navResult.errorText) {
+      throw new Error(`Navigation to ${url} failed: ${navResult.errorText}`);
+    }
+
+    // Same-document navigations (hash changes, history.pushState) don't fire a
+    // new load event. Detect them via the absence of a new loaderId.
+    const isSameDocument = !navResult.loaderId;
+    if (!isSameDocument) {
+      const frameId = navResult.frameId;
+      const loadFired = new Promise<void>((resolve) => {
+        const handler = (params: { frameId?: string }) => {
+          if (!frameId || params.frameId === frameId) {
+            (client as unknown as { removeListener: (event: string, fn: unknown) => void })
+              .removeListener("Page.frameStoppedLoading", handler);
+            resolve();
+          }
+        };
+        client.on("Page.frameStoppedLoading", handler);
+      });
+      await withTimeout(loadFired, timeoutMs, `Navigation to ${url} timed out after ${timeoutMs}ms`);
+    }
 
     const result = await client.Runtime.evaluate({
       expression: "JSON.stringify({ url: location.href, title: document.title })",
