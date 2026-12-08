@@ -234,7 +234,7 @@ export class EngineRouter extends EventEmitter implements BrowserDriver {
     // doesn't expose countProcessesUsingDataDir, so we can only count Chromium
     // processes here. The sync quiescence guard should not rely solely on this
     // when Camoufox profiles may be running.
-    return this.chromiumDriver.countProcessesUsingDataDir(dataDir);
+    return this.chromiumDriver.countProcessesUsingDataDir(dataDir).then((n): number => n ?? 0);
   }
 
   async closeAll(): Promise<void> {

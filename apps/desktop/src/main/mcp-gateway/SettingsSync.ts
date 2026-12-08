@@ -82,9 +82,12 @@ export class SettingsSync {
       .publishDocument("shared", SETTINGS_DOCUMENT, shared as unknown as JsonValue)
       .catch(() => null);
     if (result === null) return false;
-    // Record the attempt either way: on a conflict the remote already holds a
-    // newer document, and the next pull reconciles us to it.
-    this.lastPublished = shared;
+    // Only cache the snapshot when the write actually landed; a conflict means
+    // the remote holds a newer revision that the next pull will adopt, so we
+    // must not suppress that push by marking our stale copy as already-sent.
+    if (result.kind === "published") {
+      this.lastPublished = shared;
+    }
     return result.kind === "published";
   }
 
@@ -114,6 +117,9 @@ export class SettingsSync {
     const changed = Object.keys(patch);
     if (changed.length === 0) return { applied: false, changed: [], reason: "unchanged" };
 
+    // Apply the patch first. If it fails (e.g. transient disk error), propagate
+    // the error so the caller can retry rather than silently treating this
+    // revision as already applied on the next pull.
     await this.deps.applyPatch(patch);
     // Remember what the world now looks like, so the change we just accepted is
     // not immediately republished as if it were a local edit.

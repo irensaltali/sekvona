@@ -41,10 +41,23 @@ export async function waitForCdpSessionReady(
   const deadline = Date.now() + budgetMs;
   let lastError: unknown = null;
 
+  // Reject a promise after the remaining budget expires.
+  function withinBudget<T>(p: Promise<T>, label: string): Promise<T> {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return Promise.reject(new Error(label));
+    return Promise.race([
+      p,
+      new Promise<T>((_, reject) => setTimeout(() => reject(new Error(label)), remaining)),
+    ]);
+  }
+
   // Stage 1: /json/version answers.
   while (Date.now() < deadline) {
     try {
-      const res = await deps.fetch(`http://127.0.0.1:${port}/json/version`);
+      const res = await withinBudget(
+        deps.fetch(`http://127.0.0.1:${port}/json/version`),
+        `CDP /json/version not ready on port ${port} within ${budgetMs}ms`,
+      );
       if (res.ok) {
         lastError = null;
         break;
@@ -52,6 +65,7 @@ export async function waitForCdpSessionReady(
     } catch (e) {
       lastError = e;
     }
+    if (Date.now() >= deadline) break;
     await deps.sleep(200);
   }
   if (Date.now() >= deadline) {
@@ -63,9 +77,15 @@ export async function waitForCdpSessionReady(
   // Stage 2: a page target exists.
   while (Date.now() < deadline) {
     try {
-      const res = await deps.fetch(`http://127.0.0.1:${port}/json/list`);
+      const res = await withinBudget(
+        deps.fetch(`http://127.0.0.1:${port}/json/list`),
+        `No CDP page target on port ${port} within ${budgetMs}ms`,
+      );
       if (res.ok) {
-        const targets = (await res.json()) as Array<{ type?: string }>;
+        const targets = (await withinBudget(
+          res.json(),
+          `No CDP page target on port ${port} within ${budgetMs}ms`,
+        )) as Array<{ type?: string }>;
         if (targets.some((t) => t.type === "page")) {
           lastError = null;
           break;
@@ -74,6 +94,7 @@ export async function waitForCdpSessionReady(
     } catch (e) {
       lastError = e;
     }
+    if (Date.now() >= deadline) break;
     await deps.sleep(200);
   }
   if (Date.now() >= deadline) {
@@ -83,10 +104,14 @@ export async function waitForCdpSessionReady(
   // Stage 3: connect + attach (idempotent; returns immediately once attached).
   while (Date.now() < deadline) {
     try {
-      await session.connect();
+      await withinBudget(
+        session.connect(),
+        `CDP connect/attach failed on port ${port} within ${budgetMs}ms`,
+      );
       return;
     } catch (e) {
       lastError = e;
+      if (Date.now() >= deadline) break;
       await deps.sleep(200);
     }
   }

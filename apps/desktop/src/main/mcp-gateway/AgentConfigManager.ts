@@ -299,15 +299,19 @@ export class AgentConfigManager {
     desired: readonly DesiredEndpoint[],
   ): Promise<void> {
     const adapter = adapterFor(row.agent);
+    // Snapshot ownedKeys before async operations so a concurrent modification
+    // cannot change what keys this call believes it owns.
+    const ownedKeys = [...row.ownedKeys];
     try {
-      const workspace = await canonicalizeWorkspace(directory);
-      const target = await resolveTargetPath(workspace, adapter.relativePath);
+      // `directory` is already the stored canonical path; re-canonicalizing it
+      // here could follow a replacement symlink to a different workspace.
+      const target = await resolveTargetPath(directory, adapter.relativePath);
       const result = await this.deps.transactor.apply(target, (current) =>
         adapter.render({
           projectId,
           current,
           desired,
-          ownedKeys: row.ownedKeys,
+          ownedKeys,
         }),
       );
       await this.deps.workspaces.updateAgentState(projectId, directory, row.agent, {
@@ -343,11 +347,13 @@ export class AgentConfigManager {
     // Nothing was ever written for this agent: nothing to clean up.
     if (row.ownedKeys.length === 0) return null;
     const adapter = adapterFor(row.agent);
+    // Snapshot ownedKeys before async operations.
+    const ownedKeys = [...row.ownedKeys];
     try {
-      const workspace = await canonicalizeWorkspace(directory);
-      const target = await resolveTargetPath(workspace, adapter.relativePath);
+      // `directory` is already the stored canonical path; do not re-canonicalize.
+      const target = await resolveTargetPath(directory, adapter.relativePath);
       await this.deps.transactor.apply(target, (current) =>
-        adapter.render({ projectId, current, desired: [], ownedKeys: row.ownedKeys }),
+        adapter.render({ projectId, current, desired: [], ownedKeys }),
       );
       await this.deps.workspaces.updateAgentState(projectId, directory, row.agent, {
         ownedKeys: [],
@@ -391,8 +397,14 @@ export class AgentConfigManager {
 /** Bounded, secret-free message + hint for any thrown failure. */
 function describe(err: unknown): { message: string; hint?: string } {
   if (err instanceof ConfigFileError) {
+    // Parser diagnostics (malformed/collision) can embed file excerpts that
+    // may contain credentials. Replace them with a safe generic message.
+    const message =
+      err.code === "malformed" || err.code === "collision"
+        ? `Config file could not be processed (${err.code})`
+        : err.message.slice(0, 300);
     return {
-      message: err.message.slice(0, 300),
+      message,
       ...(err.hint !== undefined ? { hint: err.hint } : {}),
     };
   }

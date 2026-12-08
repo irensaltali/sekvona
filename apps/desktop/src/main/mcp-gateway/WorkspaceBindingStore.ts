@@ -233,6 +233,10 @@ export class WorkspaceBindingStore {
    * Existing agent rows are PRESERVED (so ownership records and install history
    * survive a selection change); agents removed from the selection are returned
    * so the caller can uninstall their owned entries before they are forgotten.
+   *
+   * Removed agents are kept in the persisted binding (marked out-of-date) until
+   * the caller confirms cleanup via {@link dropAgent}. This ensures their
+   * `ownedKeys` survive a crash between the selection change and the uninstall.
    */
   async setAgents(
     projectId: string,
@@ -247,18 +251,48 @@ export class WorkspaceBindingStore {
     const existing = idx >= 0 ? this.state.bindings[idx] : undefined;
     const prior = existing?.agents ?? [];
     const removed = prior.filter((a) => !wanted.includes(a.agent)).map(cloneAgent);
+    // Keep removed agents in the persisted binding so their ownedKeys survive a
+    // crash between this save and the caller's uninstall. Callers must call
+    // dropAgent() after confirmed cleanup to remove them from the durable record.
+    const keptRemoved = removed.map((a) => ({ ...cloneAgent(a), status: "out-of-date" as const }));
     const next: Binding = {
       projectId,
       directory,
-      agents: wanted.map((a) => {
-        const kept = prior.find((p) => p.agent === a);
-        return kept ? cloneAgent(kept) : newAgentState(a);
-      }),
+      agents: [
+        ...wanted.map((a) => {
+          const kept = prior.find((p) => p.agent === a);
+          return kept ? cloneAgent(kept) : newAgentState(a);
+        }),
+        ...keptRemoved,
+      ],
     };
     if (idx >= 0) this.state.bindings[idx] = next;
     else this.state.bindings.push(next);
     await this.persist();
-    return { binding: cloneBinding(next), removed };
+    // Return only the wanted agents in the binding view, hiding pending-removal rows.
+    const visibleBinding: Binding = {
+      projectId,
+      directory,
+      agents: next.agents.filter((a) => wanted.includes(a.agent)),
+    };
+    return { binding: visibleBinding, removed };
+  }
+
+  /**
+   * Drop one agent row from a binding after its owned entries have been cleaned
+   * up. Must be called after a successful uninstall to complete the removal that
+   * {@link setAgents} deferred.
+   */
+  async dropAgent(projectId: string, directory: string, agent: AgentKind): Promise<void> {
+    this.assertLoaded();
+    const binding = this.state.bindings.find(
+      (b) => b.projectId === projectId && b.directory === directory,
+    );
+    if (!binding) return;
+    const before = binding.agents.length;
+    binding.agents = binding.agents.filter((a) => a.agent !== agent);
+    if (binding.agents.length === before) return;
+    await this.persist();
   }
 
   /**
@@ -342,7 +376,14 @@ export class WorkspaceBindingStore {
     const idx = this.state.approvedEnv.indexOf(name);
     if (idx < 0) return;
     this.state.approvedEnv.splice(idx, 1);
-    await this.persist();
+    try {
+      await this.persist();
+    } catch (err) {
+      // Revert the in-memory removal so callers that retry don't silently
+      // succeed without the change ever being persisted.
+      this.state.approvedEnv.splice(idx, 0, name);
+      throw err;
+    }
   }
 }
 

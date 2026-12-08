@@ -204,6 +204,32 @@ export function capabilityKey(controlPrefix: string, token: string): string {
   return `${p}/capabilities/${token}.json`;
 }
 
+/**
+ * Per-profile, per-generation immutable history record key. Placing history
+ * under the profile's own prefix prevents cross-profile revision-number
+ * collisions (two profiles can share the same revision counter) and makes
+ * cleanup exact — listing `profiles/{id}/revisions/` only ever touches that
+ * profile's history, never another profile's.
+ */
+export function profileRevisionKey(
+  controlPrefix: string,
+  profileId: string,
+  generation: number,
+  revision: number,
+  operationId: string,
+): string {
+  assertSafeProfileId(profileId);
+  const p = normalizePrefix(controlPrefix);
+  if (!Number.isSafeInteger(generation) || generation < 0) {
+    throw new StoreError(StoreErrorKind.Malformed, "generation must be a non-negative safe integer");
+  }
+  if (!Number.isSafeInteger(revision) || revision < 0) {
+    throw new StoreError(StoreErrorKind.Malformed, "revision must be a non-negative safe integer");
+  }
+  const safeOp = sanitizeOperationIdForKey(operationId);
+  return `${p}/profiles/${profileId}/revisions/${generation}-${revision}-${safeOp}.json`;
+}
+
 /** Reduce an operationId to a key-safe slug (bounded, no traversal). */
 function sanitizeOperationIdForKey(operationId: string): string {
   const slug = String(operationId)
@@ -289,6 +315,10 @@ function decodeTombstone(v: unknown): Tombstone | null {
 
 /** Serialize state to canonical JSON bytes, enforcing the size cap. */
 export function encodeState(state: ProfileState): Uint8Array {
+  // Mirror the same profileId constraint the decoder enforces so a bad id
+  // is caught at encode time (e.g. if the coordinator ever skips its own
+  // assertSafeProfileId guard before constructing a state object).
+  assertSafeProfileId(state.profileId);
   const bytes = encoder.encode(JSON.stringify(state));
   if (bytes.byteLength > MAX_STATE_BYTES) {
     throw new StoreError(StoreErrorKind.Malformed, "encoded state exceeds size cap");

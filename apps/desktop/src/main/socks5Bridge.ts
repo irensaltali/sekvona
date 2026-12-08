@@ -127,9 +127,20 @@ async function startBridge(upstream: ProxyConfig): Promise<BridgeHandle> {
   };
 }
 
-async function handleSocksClient(client: Socket, upstream: ProxyConfig): Promise<void> {
+async function handleSocksClient(
+  client: Socket,
+  upstream: ProxyConfig,
+  setupTimeoutMs = 30_000,
+): Promise<void> {
   client.setNoDelay(true);
   const reader = new BufferedReader(client);
+
+  // Bound the entire SOCKS setup phase (greeting → dial → tunnel confirm) so a
+  // stalling proxy or slow client can't hold a socket open indefinitely before
+  // the data pipe takes over.
+  const setupDeadline = setTimeout(() => {
+    client.destroy(new Error("SOCKS setup timed out"));
+  }, setupTimeoutMs);
 
   // 1. Greeting: VER + NMETHODS + METHODS[NMETHODS]
   const greeting = await reader.read(2);
@@ -197,6 +208,7 @@ async function handleSocksClient(client: Socket, upstream: ProxyConfig): Promise
 
   client.off("close", onClientGoneDuringDial);
   client.off("error", onClientGoneDuringDial);
+  clearTimeout(setupDeadline);
 
   // If the browser disconnected while we were dialing, abort immediately.
   if (clientGone) {

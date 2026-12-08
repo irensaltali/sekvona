@@ -151,7 +151,15 @@ function classifyProxyError(errors: string[]): string {
 
 /** GET a URL through the proxy agent and parse the JSON body. */
 function fetchJson(url: string, agent: HttpsProxyAgent<string> | SocksProxyAgent, timeoutMs: number): Promise<unknown> {
+  const MAX_BODY_BYTES = 64 * 1024;
   return new Promise<unknown>((resolve, reject) => {
+    // Use an elapsed-time deadline via a plain timer so the entire operation —
+    // including proxy DNS, TCP, CONNECT, TLS, and streaming — is bounded, not
+    // just socket inactivity.
+    const timer = setTimeout(() => {
+      req.destroy(new Error("timed out"));
+    }, timeoutMs);
+
     const req = request(
       url,
       {
@@ -164,24 +172,41 @@ function fetchJson(url: string, agent: HttpsProxyAgent<string> | SocksProxyAgent
       },
       (res) => {
         if (!res.statusCode || res.statusCode >= 400) {
+          clearTimeout(timer);
           reject(new Error(`HTTP ${res.statusCode}`));
           res.resume();
           return;
         }
+        let total = 0;
         const chunks: Buffer[] = [];
-        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("data", (c: Buffer) => {
+          total += c.byteLength;
+          if (total > MAX_BODY_BYTES) {
+            clearTimeout(timer);
+            reject(new Error("response too large"));
+            res.destroy();
+            return;
+          }
+          chunks.push(c);
+        });
         res.on("end", () => {
+          clearTimeout(timer);
           try {
             resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
           } catch (e) {
             reject(new Error(`invalid JSON: ${(e as Error).message}`));
           }
         });
-        res.on("error", reject);
+        res.on("error", (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
       },
     );
-    req.setTimeout(timeoutMs, () => req.destroy(new Error("timed out")));
-    req.on("error", reject);
+    req.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
     req.end();
   });
 }
