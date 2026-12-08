@@ -33,7 +33,7 @@ import {
   decodeState,
   encodeState,
   initialState,
-  revisionKey,
+  profileRevisionKey,
   stateKey,
   parseStateKey,
   profilesPrefix,
@@ -310,7 +310,12 @@ export class S3Coordinator {
     // Best-effort immutable history record; state remains authoritative.
     let historyWarning: string | undefined;
     if (committed) {
-      historyWarning = await this.writeHistory(profileId, result.revision, args);
+      historyWarning = await this.writeHistory(
+        profileId,
+        result.state.generation ?? 0,
+        result.revision,
+        args,
+      );
     }
     return historyWarning ? { ...result, historyWarning } : result;
   }
@@ -794,6 +799,16 @@ export class S3Coordinator {
   ): { replay: PublishResult } | { next: ProfileState; result: PublishResult } {
     const s = loaded.state;
     if (s.lastOperation && s.lastOperation.kind === "publish" && s.lastOperation.operationId === args.operationId) {
+      // Replay is only valid when the same device/lease/fencing/snapshot is
+      // presented — a different caller must not receive another caller's result.
+      if (
+        s.ownerDeviceId !== this.deviceId ||
+        s.lastOperation.leaseId !== args.leaseId ||
+        s.lastOperation.fencingToken !== args.fencingToken ||
+        s.lastOperation.latestSnapshotId !== args.latestSnapshotId
+      ) {
+        throw syncError(SyncErrorCode.LeaseHeldByOther, "publish replay denied: credential or snapshot mismatch");
+      }
       return {
         replay: {
           state: toBackendState(s),
@@ -938,11 +953,12 @@ export class S3Coordinator {
    */
   private async writeHistory(
     profileId: string,
+    generation: number,
     revision: number,
     args: { operationId: string; latestSnapshotId: string; leaseId: string; fencingToken: number },
   ): Promise<string | undefined> {
     try {
-      const key = revisionKey(this.controlPrefix, revision, args.operationId);
+      const key = profileRevisionKey(this.controlPrefix, profileId, generation, revision, args.operationId);
       const record = {
         profileId,
         revision,
