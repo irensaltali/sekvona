@@ -869,7 +869,16 @@ export class ProjectSyncCoordinator {
     lastAppliedRevision?: number,
   ): Promise<AppliedProject | QuarantinedProject | null> {
     verifyTrustRegistry(registry);
-    const head = await this.readHeadResilient(id);
+    const [head, tombstone] = await Promise.all([
+      this.readHeadResilient(id),
+      this.readTombstone(id),
+    ]);
+    // If the tombstone outranks the head, the project is deleted. Return null
+    // so the caller treats it as absent rather than applying a stale record.
+    const headRevision = head?.kind === "ok" ? head.record.envelope.revision : 0;
+    if (tombstone !== null && tombstone.revision >= headRevision) {
+      return null;
+    }
     if (head === null) return null;
     if (head.kind === "malformed") {
       return { projectId: id, reason: head.reason, code: "malformed" };

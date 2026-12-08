@@ -206,9 +206,13 @@ function mergeJsonServers(
   }
 
   // Drop owned entries that are no longer desired (disabled server, unbound
-  // browser, removed server, or a full uninstall).
+  // browser, removed server, or a full uninstall). Guard against stale
+  // ownership records pointing to another project's keys by requiring each
+  // owned key to actually belong to this project before deleting it.
   for (const key of owned) {
-    if (!desiredByKey.has(key) && key in servers) delete servers[key];
+    if (!desiredByKey.has(key) && key in servers && isMultizenKeyFor(projectId, key)) {
+      delete servers[key];
+    }
   }
 
   // Upsert desired entries. Existing keys keep their original position.

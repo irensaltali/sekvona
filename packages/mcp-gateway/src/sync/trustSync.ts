@@ -395,6 +395,12 @@ export class TrustRegistrySync {
     const next = await signTrustRegistry(adminKey, nextRevision, entries);
     verifyTrustRegistry(next);
     const body = encoder.encode(canonicalize(registryToJson(next)));
+    if (body.byteLength > MAX_REGISTRY_BYTES) {
+      throw new TrustSyncError(
+        `updated registry exceeds size cap (${body.byteLength} > ${MAX_REGISTRY_BYTES})`,
+        "malformed",
+      );
+    }
     try {
       await this.store.putCompareAndSwap(this.key(), body, current.etag);
       return next;

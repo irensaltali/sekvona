@@ -109,6 +109,10 @@ export class StdioSupervisor {
   private restarts = 0;
   private lastError: string | undefined;
   private desiredRunning = false;
+  /** Incremented on every launch attempt; callbacks check this to avoid acting on stale attempts. */
+  private launchGeneration = 0;
+  /** True while a launch() call is in progress; prevents concurrent launches. */
+  private launching = false;
 
   constructor(options: SupervisorOptions) {
     this.config = options.config;
@@ -174,27 +178,64 @@ export class StdioSupervisor {
 
   private async launch(): Promise<void> {
     if (!this.desiredRunning || !this.eligible) return;
+    // Prevent overlapping launches: a second concurrent call (from start(),
+    // resetAndStart(), or a timer-driven retry) must not create a second child
+    // while one is already starting.
+    if (this.launching) return;
+    this.launching = true;
+
+    // Cancel any armed backoff timer before starting a new attempt so a manual
+    // resetAndStart() during backoff doesn't leave a stale retry pending.
+    this.cancelTimer?.();
+    this.cancelTimer = null;
+
     this.phase = "starting";
-    const spec = this.buildSpec();
-    const transport = this.factory(spec);
+    const generation = ++this.launchGeneration;
+
+    let transport: GatewayTransport & { onStderr?: (c: string) => void };
+    try {
+      const spec = this.buildSpec();
+      transport = this.factory(spec);
+    } catch (err) {
+      // Synchronous factory failures (e.g. env resolution error) must be
+      // handled here so the supervisor doesn't stay stuck in "starting".
+      this.launching = false;
+      this.lastError = (err as Error).message;
+      this.scheduleRetry();
+      return;
+    }
+
     this.transport = transport;
     transport.onmessage = (m) => this.onMessage?.(m);
     transport.onStderr = (c) => this.appendStderr(c);
     transport.onerror = (err) => {
+      if (generation !== this.launchGeneration) return;
       this.lastError = err.message;
     };
     transport.onclose = () => {
+      if (generation !== this.launchGeneration) return;
       this.handleExit();
     };
     try {
       await transport.start();
+      if (generation !== this.launchGeneration) {
+        // A newer launch superseded this one while start() was awaited; leave
+        // the newer transport in charge and don't clobber phase/failure state.
+        this.launching = false;
+        return;
+      }
       this.phase = "running";
       this.consecutiveFailures = 0;
     } catch (err) {
+      if (generation !== this.launchGeneration) {
+        this.launching = false;
+        return;
+      }
       this.lastError = (err as Error).message;
       this.transport = null;
       this.scheduleRetry();
     }
+    this.launching = false;
   }
 
   private handleExit(): void {
