@@ -149,12 +149,21 @@ export function sanitizeExtensions(
 /**
  * Sanitize a proxy for inclusion in a manifest: keep transport + endpoint,
  * strip both `password` and `username`, and record whether creds existed.
+ * Also strips any userinfo embedded in the host string (e.g. a pasted proxy
+ * URL like "user:pass@host") so credentials cannot ride along via that field.
  */
 export function sanitizeProxy(proxy: ManifestProxyInput | undefined): SanitizedProxy | undefined {
   if (!proxy) return undefined;
+  let host = proxy.host;
+  // Strip any embedded "user:pass@" prefix from the host field. A pasted URL
+  // can land here before separate credential fields are removed.
+  const atIdx = host.lastIndexOf("@");
+  if (atIdx !== -1) {
+    host = host.slice(atIdx + 1);
+  }
   return {
     type: proxy.type,
-    host: proxy.host,
+    host,
     port: proxy.port,
     requiresCredentials: Boolean(proxy.username) || Boolean(proxy.password),
   };
@@ -196,8 +205,23 @@ export function toManifest(input: ProfileManifestInput): ProfileManifest {
  * contains a proxy credential or an absolute-path `dataDir`. Intended for use
  * in tests and as a last line of defense before upload. Returns the manifest
  * unchanged on success for convenient chaining.
+ *
+ * Operates on the SERIALIZED form (`JSON.stringify`) rather than the live
+ * object so that any `toJSON()` overrides on opaque fields (e.g. `fingerprint`)
+ * are executed — only the bytes that actually leave the device are checked.
  */
 export function assertManifestSafe(manifest: ProfileManifest): ProfileManifest {
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(manifest);
+  } catch (e) {
+    throw new Error(
+      `Manifest is not safe: could not serialize to JSON (${(e as Error).message})`,
+    );
+  }
+  // Re-parse the serialized form so the walk operates on what JSON.stringify
+  // actually produced, not the in-memory object with potential toJSON overrides.
+  const parsed: unknown = JSON.parse(serialized);
   const seen = new Set<unknown>();
   const forbiddenKeys = new Set(["password", "dataDir"]);
   const walk = (value: unknown, path: string): void => {
@@ -220,6 +244,6 @@ export function assertManifestSafe(manifest: ProfileManifest): ProfileManifest {
       walk(v, `${path}.${key}`);
     }
   };
-  walk(manifest, "manifest");
+  walk(parsed, "manifest");
   return manifest;
 }

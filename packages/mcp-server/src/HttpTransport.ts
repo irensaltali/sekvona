@@ -75,7 +75,17 @@ export class HttpTransport {
       new Set([`${host}:${opts.port}`, `127.0.0.1:${opts.port}`, `localhost:${opts.port}`]),
     );
     this.server = createServer((req, res) => {
-      void this.handle(req, res);
+      this.handle(req, res).catch((e: unknown) => {
+        // Catch-all for unexpected rejections that escape handle(). Preserve
+        // responses that the SDK already completed; terminate committed but
+        // unfinished responses; send a plain 500 when headers haven't been sent.
+        if (res.writableEnded) return;
+        if (res.headersSent) {
+          res.end();
+        } else {
+          res.writeHead(500).end((e instanceof Error ? e.message : String(e)));
+        }
+      });
     });
   }
 
@@ -202,8 +212,23 @@ export class HttpTransport {
         res.writeHead(503).end("mcp not started");
         return;
       }
+      // Reject a second SSE GET while one is already active. The SDK would
+      // reject the connect() anyway, but doing it here avoids overwriting
+      // this.sseTransport with the new (rejected) transport, which would leave
+      // subsequent /messages POSTs and /healthz targeting the wrong reference.
+      if (this.sseTransport !== null) {
+        res.writeHead(409).end("SSE stream already open");
+        return;
+      }
       const transport = new SSEServerTransport("/messages", res);
       this.sseTransport = transport;
+      // Clean up the reference when the client disconnects so /healthz reflects
+      // reality and a new GET /sse can succeed after the old one closes.
+      res.on("close", () => {
+        if (this.sseTransport === transport) {
+          this.sseTransport = null;
+        }
+      });
       await this.sseServer.connect(transport);
       // SSE keeps the response open
       return;
