@@ -389,11 +389,50 @@ export class TrustRegistrySync {
    * is a compare-and-swap against the fetched etag with a strictly greater
    * revision, so a racing admin loses cleanly (`conflict`) and must retry from a
    * fresh read.
+   *
+   * `baseEtag` SHOULD be the etag the caller received from their initial
+   * {@link fetch} call when they built `entries`. Supplying it closes the window
+   * where a concurrent update commits between the caller's read and this call:
+   * the CAS etag inside `update` would reflect that newer state, and the CAS
+   * would succeed with the caller's stale entries, silently dropping the
+   * intermediate update. When `baseEtag` is provided and no longer matches the
+   * current registry, `update` throws `conflict` immediately so the caller
+   * re-reads and recomputes.
    */
-  async update(adminKey: SigningKey, entries: readonly TrustEntry[]): Promise<TrustRegistry> {
+  async update(adminKey: SigningKey, entries: readonly TrustEntry[], baseEtag?: string): Promise<TrustRegistry> {
+    // Validate ALL entry keys (format, length, id↔key binding) before signing
+    // so a malformed or mismatched key cannot be committed even if the
+    // self-signature over the signer's own entry happens to pass.
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (typeof e.publicKeyHex !== "string" || !/^[0-9a-f]{64}$/.test(e.publicKeyHex)) {
+        throw new TrustSyncError(`entry ${i} has invalid publicKeyHex`, "malformed");
+      }
+      if (e.role !== "trusted" && e.role !== "revoked") {
+        throw new TrustSyncError(`entry ${i} has invalid role`, "malformed");
+      }
+      const derivedId = deviceIdFromPublicKey(e.publicKeyHex);
+      if (e.deviceId !== derivedId) {
+        throw new TrustSyncError(
+          `entry ${i} deviceId does not match its publicKeyHex (got ${e.deviceId}, expected ${derivedId})`,
+          "malformed",
+        );
+      }
+    }
     const current = await this.fetch();
     if (current === null) {
       throw new TrustSyncError("no registry to update; bootstrap first", "not-found");
+    }
+    // When the caller supplies the etag they read from, validate it still
+    // matches. A mismatch means a concurrent update committed in the interval
+    // between the caller's fetch and this call — the caller must re-read and
+    // recompute their new entry list rather than silently overwriting the
+    // intermediate update.
+    if (baseEtag !== undefined && current.etag !== baseEtag) {
+      throw new TrustSyncError(
+        "trust registry changed between read and update; retry from a fresh fetch",
+        "conflict",
+      );
     }
     const adminEntry = current.registry.entries.find((e) => e.deviceId === adminKey.deviceId);
     if (!adminEntry || adminEntry.role !== "trusted") {
