@@ -211,9 +211,19 @@ export function toManifest(input: ProfileManifestInput): ProfileManifest {
  * are executed — only the bytes that actually leave the device are checked.
  */
 export function assertManifestSafe(manifest: ProfileManifest): ProfileManifest {
+  // Use a replacer with a WeakSet to skip cyclic references rather than throwing.
+  // Cyclic values are dropped (serialized as undefined → omitted), so the safety
+  // walk operates on the bytes that would actually leave the device.
+  const seenInReplacer = new WeakSet<object>();
   let serialized: string;
   try {
-    serialized = JSON.stringify(manifest);
+    serialized = JSON.stringify(manifest, (_key, value: unknown) => {
+      if (value !== null && typeof value === "object") {
+        if (seenInReplacer.has(value as object)) return undefined;
+        seenInReplacer.add(value as object);
+      }
+      return value;
+    });
   } catch (e) {
     throw new Error(
       `Manifest is not safe: could not serialize to JSON (${(e as Error).message})`,
