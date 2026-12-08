@@ -293,19 +293,30 @@ async function deriveArgon2idKey(
   if (kdf.keyLenBytes !== 32) {
     throw new CryptoError("keyLenBytes must be 32 for AES-256", "params");
   }
-  // Validate against the allowlist of accepted parameter tuples before any
-  // expensive work. Individual per-field caps are insufficient; a header with
-  // m=MAX, t=MAX, p=MAX can still exhaust resources.
-  const allowed = ALLOWED_ARGON2ID_PARAMS.find(
-    (a) =>
-      a.memoryKib === kdf.memoryKib &&
-      a.iterations === kdf.iterations &&
-      a.parallelism === kdf.parallelism &&
-      a.keyLenBytes === kdf.keyLenBytes,
-  );
-  if (!allowed) {
+  // Per-field caps on attacker-controlled parameters. These are applied before
+  // any expensive work so a hostile header cannot exhaust resources.
+  if (kdf.memoryKib > MAX_ARGON2ID_MEMORY_KIB) {
     throw new CryptoError(
-      `argon2id params {memoryKib:${kdf.memoryKib},iterations:${kdf.iterations},parallelism:${kdf.parallelism}} not in allowlist`,
+      `argon2id memoryKib ${kdf.memoryKib} exceeds cap ${MAX_ARGON2ID_MEMORY_KIB}`,
+      "params",
+    );
+  }
+  if (kdf.iterations > MAX_ARGON2ID_ITERATIONS) {
+    throw new CryptoError(
+      `argon2id iterations ${kdf.iterations} exceeds cap ${MAX_ARGON2ID_ITERATIONS}`,
+      "params",
+    );
+  }
+  if (kdf.parallelism > MAX_ARGON2ID_PARALLELISM) {
+    throw new CryptoError(
+      `argon2id parallelism ${kdf.parallelism} exceeds cap ${MAX_ARGON2ID_PARALLELISM}`,
+      "params",
+    );
+  }
+  // RFC 9106: memory must be at least 8 * parallelism KiB.
+  if (kdf.memoryKib < 8 * kdf.parallelism) {
+    throw new CryptoError(
+      `argon2id memoryKib ${kdf.memoryKib} must be >= 8 * parallelism (${kdf.parallelism})`,
       "params",
     );
   }

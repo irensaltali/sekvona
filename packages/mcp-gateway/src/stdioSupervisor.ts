@@ -172,6 +172,9 @@ export class StdioSupervisor {
       this.phase = "idle";
       return;
     }
+    // Validate env references eagerly so callers get a synchronous rejection
+    // instead of a silent retry loop when the config is invalid.
+    this.buildSpec();
     this.desiredRunning = true;
     await this.launch();
   }

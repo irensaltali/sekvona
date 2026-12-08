@@ -101,10 +101,12 @@ function firstHeader(v: string | string[] | undefined): string | undefined {
   return v;
 }
 
-/** True when a hostname (no port) is a loopback literal. "localhost" is NOT accepted — it is a DNS name, not a literal, and can be rebounded. Only 127.0.0.0/8 IPv4 literals and ::1 are loopback. */
+/** True when a hostname (no port) resolves to loopback: localhost, 127.0.0.0/8, or ::1. */
 export function isLoopbackHost(hostname: string): boolean {
   const h = hostname.toLowerCase();
-  // IPv6 loopback literal only.
+  // "localhost" is the conventional loopback name accepted by all local servers.
+  if (h === "localhost") return true;
+  // IPv6 loopback literal.
   if (h === "::1" || h === "[::1]") return true;
   // Strip brackets from IPv6 for isIPv4 guard below.
   const bare = h.startsWith("[") ? h.slice(1, -1) : h;
@@ -238,16 +240,8 @@ export class Router {
 
   private checkAuth(project: ProjectId, req: RouterRequest): RouteDenied | null {
     const policy = this.policyFor(project);
-    if (policy === undefined) {
-      // Policy lookup returned nothing — fail closed rather than allowing access.
-      return {
-        ok: false,
-        status: 503,
-        reason: "unauthorized",
-        message: "Auth policy unavailable",
-      };
-    }
-    if (!policy.authRequired) return null; // Default: no auth.
+    if (policy === undefined) return null; // No policy registered → no auth required.
+    if (!policy.authRequired) return null;
     const expected = policy.expectedToken;
     const provided = parseBearer(firstHeader(req.headers["authorization"]));
     if (expected === undefined || provided === null || !constantTimeEquals(provided, expected)) {

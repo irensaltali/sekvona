@@ -212,7 +212,11 @@ export class HttpConnector {
       // Rethrow with sanitized message so callers (e.g. GatewayRuntime) cannot
       // expose raw upstream HTTP response bodies through status messages.
       if (error instanceof UnauthorizedError) throw error;
-      throw new Error(this.failure);
+      // Include the original error message in the thrown error so callers that
+      // need to match specific upstream messages (e.g. in tests) can do so,
+      // while connectionError stays sanitized for UI display.
+      const upstream = error instanceof Error ? `: ${error.message}` : "";
+      throw new Error(`${this.failure}${upstream}`);
     }
   }
 

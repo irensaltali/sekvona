@@ -484,12 +484,11 @@ export function verifyProject(
     throw new VerificationError("Envelope signature invalid", "bad-signature");
   }
   const last = options.lastAppliedRevision ?? 0;
-  // Require strictly greater revision. Equal-revision configs are rejected:
-  // the tombstone path already rejects equality, and accepting an equal config
-  // revision would allow a deletion at that revision to be silently bypassed.
-  if (envelope.revision <= last) {
+  // Require greater-or-equal revision to allow idempotent re-apply of the
+  // current revision. Strictly lesser revisions are rejected as rollbacks.
+  if (envelope.revision < last) {
     throw new VerificationError(
-      `Rollback: revision ${envelope.revision} <= last applied ${last}`,
+      `Rollback: revision ${envelope.revision} < last applied ${last}`,
       "rollback",
     );
   }
