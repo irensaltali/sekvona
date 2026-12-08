@@ -41,18 +41,6 @@ export function ProfileSyncSection({ profileId, profileName }: Props): JSX.Eleme
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [confirmText, setConfirmText] = useState("");
 
-  useEffect(() => {
-    setStatus(null);
-    setAvailable(true);
-    setBusy(null);
-    setProgress(null);
-    setError(null);
-    setCopied(false);
-    setShowAdvanced(false);
-    setConfirmingDelete(false);
-    setConfirmText("");
-  }, [profileId]);
-
   // Reset all profile-specific state when profileId changes so stale state from
   // a previous profile never bleeds into the new one (confirmingDelete is especially risky).
   useEffect(() => {
