@@ -98,16 +98,16 @@ function ConnectCard({
   const jsonConfig = useMemo(
     () =>
       JSON.stringify(
-        { mcpServers: { [BRAND.slug]: { url: httpUrl, headers: { Authorization: `Bearer ${bearer}` } } } },
+        { mcpServers: { [BRAND.slug]: { url: httpUrl, headers: { Authorization: "Bearer <YOUR_TOKEN>" } } } },
         null,
         2,
       ),
-    [httpUrl, bearer],
+    [httpUrl],
   );
   const codexConfig = useMemo(
     () =>
-      `[mcp_servers.${BRAND.slug}]\nurl = "${httpUrl}"\nhttp_headers = { Authorization = "Bearer ${bearer}" }`,
-    [httpUrl, bearer],
+      `[mcp_servers.${BRAND.slug}]\nurl = "${httpUrl}"\nhttp_headers = { Authorization = "Bearer <YOUR_TOKEN>" }`,
+    [httpUrl],
   );
   const stdioConfig = useMemo(
     () =>
@@ -116,14 +116,14 @@ function ConnectCard({
           mcpServers: {
             [BRAND.slug]: {
               command: "npx",
-              args: ["mcp-remote", httpUrl, "--header", `Authorization: Bearer ${bearer}`],
+              args: ["mcp-remote", httpUrl, "--header", "Authorization: Bearer <YOUR_TOKEN>"],
             },
           },
         },
         null,
         2,
       ),
-    [httpUrl, bearer],
+    [httpUrl],
   );
 
   // A self-contained instruction the user can paste into any coding agent

@@ -332,7 +332,7 @@ export function SyncSettings(): JSX.Element {
                 />
               </div>
               <Button size="sm" variant="secondary" onClick={() => void saveSecret(f.kind)}
-                disabled={present === true && (secretDrafts[f.kind] ?? "").length === 0}
+                disabled={saving || (secretDrafts[f.kind] ?? "").length === 0}
               >
                 Save
               </Button>
@@ -503,11 +503,13 @@ function TextField({
   value,
   onCommit,
   placeholder,
+  disabled,
 }: {
   label: string;
   value: string;
   onCommit: (v: string) => void;
   placeholder?: string;
+  disabled?: boolean;
 }): JSX.Element {
   const [draft, setDraft] = useState(value);
   useEffect(() => setDraft(value), [value]);
@@ -516,13 +518,14 @@ function TextField({
       <div className="text-[11px] font-medium text-slate-500">{label}</div>
       <input
         value={draft}
+        disabled={disabled}
         onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => draft !== value && onCommit(draft)}
+        onBlur={() => !disabled && draft !== value && onCommit(draft)}
         onKeyDown={(e) => {
           if (e.key === "Enter") (e.target as HTMLInputElement).blur();
         }}
         placeholder={placeholder}
-        className="w-full px-2.5 h-8 rounded-md bg-white/[0.03] text-[12px] text-slate-200 placeholder:text-slate-600 outline-none focus:bg-white/[0.05]"
+        className="w-full px-2.5 h-8 rounded-md bg-white/[0.03] text-[12px] text-slate-200 placeholder:text-slate-600 outline-none focus:bg-white/[0.05] disabled:opacity-50"
         style={{ boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.08)" }}
       />
     </div>

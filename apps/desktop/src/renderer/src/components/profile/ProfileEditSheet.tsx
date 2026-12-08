@@ -140,12 +140,24 @@ export function ProfileEditSheet({ profile, isRunning = false, onSaved }: Props)
   // Always-current form + profile id for the flush-on-unmount cleanup.
   const latestRef = useRef<{ form: FormState; id: string }>({ form, id: profile.id });
   latestRef.current = { form, id: profile.id };
+  // Tracks the profile id that was open during the PREVIOUS render cycle, so the
+  // re-init effect can flush unsaved edits for it before switching to the new one.
+  const prevProfileIdRef = useRef<string>(profile.id);
   const timerRef = useRef<number | null>(null);
   const onSavedRef = useRef(onSaved);
   onSavedRef.current = onSaved;
 
-  // Re-initialize when a different profile is opened.
+  // Re-initialize when a different profile is opened. Flush any unsaved changes
+  // for the PREVIOUS profile first so a quick profile switch doesn't lose edits.
   useEffect(() => {
+    const prevId = prevProfileIdRef.current;
+    if (prevId !== profile.id) {
+      const { form: prevForm } = latestRef.current;
+      if (JSON.stringify(prevForm) !== savedRef.current && !validate(prevForm)) {
+        void window.multizen.profiles.update(prevId, toPatch(prevForm)).catch(() => {});
+      }
+    }
+    prevProfileIdRef.current = profile.id;
     const f = toForm(profile);
     setForm(f);
     savedRef.current = JSON.stringify(f);

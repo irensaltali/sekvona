@@ -91,7 +91,7 @@ export function SyncIssuesModal({
     async (c: ConflictView) => {
       const confirmed = await confirm({
         title: `Discard this device’s version of ${c.projectId}?`,
-        body: "The version from the other device is already in use here. Your unsaved copy of this change is discarded and cannot be recovered.",
+        body: "All stored edits for this project are discarded — including any you have not reviewed. The version currently in the cloud is accepted for every conflict in this project.",
         confirmLabel: "Discard my version",
         destructive: true,
       });
@@ -182,7 +182,7 @@ export function SyncIssuesModal({
                           disabled={busy}
                           onClick={() => void keepMine(c)}
                         >
-                          Keep mine
+                          Keep mine (publish this device's copy)
                         </Button>
                         <Button
                           size="sm"
@@ -190,7 +190,7 @@ export function SyncIssuesModal({
                           disabled={busy}
                           onClick={() => void keepTheirs(c)}
                         >
-                          Use theirs
+                          Use theirs (apply the cloud version)
                         </Button>
                       </div>
                     </div>

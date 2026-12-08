@@ -16,15 +16,10 @@ export function Confirm(props: ConfirmProps): JSX.Element | null {
     if (!props.open) return;
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === "Escape") props.onCancel();
-      // Only trigger Enter confirmation when no interactive element (button,
-      // input, etc.) is focused — focused buttons handle Enter natively and
-      // the focused Cancel button must not trigger Confirm.
-      if (e.key === "Enter" && !(e.target instanceof HTMLButtonElement) &&
-          !(e.target instanceof HTMLInputElement) &&
-          !(e.target instanceof HTMLTextAreaElement) &&
-          !(e.target instanceof HTMLSelectElement)) {
-        props.onConfirm();
-      }
+      // Enter is NOT handled globally: a global keydown fires before the
+      // browser activates the focused element's click handler, so if Cancel is
+      // focused pressing Enter would invoke onConfirm. Each button handles
+      // Enter natively via its onClick/onKeyDown instead.
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
