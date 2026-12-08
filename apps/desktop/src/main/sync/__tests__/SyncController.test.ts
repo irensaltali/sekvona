@@ -752,13 +752,13 @@ test("backupAndPublish uses baseRevision as the CAS anchor (not fetched remote)"
   await ctl.shutdown();
 });
 
-test("enable toggles per-profile sync flag", () => {
+test("enable toggles per-profile sync flag", async () => {
   const pm = new FakeProfileManager();
   pm.profiles.set("p", { id: "p", name: "P", dataDir: "/tmp/p" });
   const { ctl } = makeController({ pm, driver: new FakeDriver(), client: new FakeCoordinator() });
-  const s = ctl.enable("p", true);
+  const s = await ctl.enable("p", true);
   assert.equal(s.syncEnabled, true);
-  const s2 = ctl.enable("p", false);
+  const s2 = await ctl.enable("p", false);
   assert.equal(s2.syncEnabled, false);
 });
 
@@ -1357,7 +1357,7 @@ test("enabling a profile is blocked while global off, disabling stays allowed", 
     (e: unknown) => isSyncError(e) && e.code === SyncErrorCode.SyncDisabled,
   );
   // Disabling an already-enabled profile is allowed.
-  const s = ctl.enable("p", false);
+  const s = await ctl.enable("p", false);
   assert.equal(s.syncEnabled, false);
   await ctl.shutdown();
 });

@@ -925,15 +925,19 @@ export class SyncController {
 
   // ── Per-profile enable/disable + status ──────────────────────────────────
 
-  enable(profileId: string, enabled: boolean): ProfileSyncStatusView {
+  enable(profileId: string, enabled: boolean): Promise<ProfileSyncStatusView> {
     const profile = this.deps.profileManager.get(profileId);
     if (!profile) throw syncError(SyncErrorCode.InvalidInput, "profile not found", { profileId });
     // Enabling per-profile sync couples the profile to cloud coordination, so
     // it requires the master switch to be on. Disabling stays available so a
     // user can always decouple a profile even while Cloud Sync is globally off.
     if (enabled) this.requireGlobalEnabled();
-    this.deps.profileManager.upsertSyncState({ profileId, syncEnabled: enabled });
-    return this.status(profileId);
+    // Route through the profile queue so this never races a concurrent launch or
+    // in-progress backup that started without a lease.
+    return this.withProfile(profileId, async () => {
+      this.deps.profileManager.upsertSyncState({ profileId, syncEnabled: enabled });
+      return this.status(profileId);
+    });
   }
 
   status(profileId: string): ProfileSyncStatusView {
@@ -1130,7 +1134,11 @@ export class SyncController {
   }
 
   private async releaseInternal(profileId: string): Promise<ProfileSyncStatusView> {
-    // Refuse if Chromium still running under this lease.
+    // Wait for any in-flight close to fully complete before checking isRunning —
+    // the driver clears its running flag before the process exits, so an
+    // immediate check can pass while shutdown is still in progress.
+    const pending = this.profileJobs.get(profileId);
+    if (pending) await pending.catch(() => {});
     if (this.deps.driver.isRunning(profileId)) {
       throw syncError(
         SyncErrorCode.BrowserStillRunning,
@@ -2000,12 +2008,15 @@ export class SyncController {
   // ── Kopia + manifest helpers ─────────────────────────────────────────────
 
   private async makeKopiaFor(
-    _profileId: string,
+    profileId: string,
     purpose: "backing up" | "restoring",
   ): Promise<KopiaAdapter> {
     const c = this.cfg();
     const secrets = await this.loadKopiaSecrets(purpose);
-    const configFile = c.kopiaConfigPath.trim() || this.deps.kopiaConfigDefault;
+    // Allocate an isolated config file per profile so concurrent jobs for
+    // different profiles don't rewrite the shared file mid-connect/snapshot.
+    const baseConfig = c.kopiaConfigPath.trim() || this.deps.kopiaConfigDefault;
+    const configFile = baseConfig.replace(/\.config$/, `-${profileId}.config`);
     if (this.deps.makeKopia) return this.deps.makeKopia(secrets, configFile);
     const bin = resolveKopiaBinary({
       overridePath: c.kopiaBinPath,
