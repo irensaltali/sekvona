@@ -77,10 +77,22 @@ export function App(): JSX.Element {
   // recently opened in the edit modal.
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
+  // Track the most recently requested edit id. If a newer openEditFor() fires
+  // before an earlier one's IPC resolves, the stale response is discarded.
+  const pendingEditIdRef = useRef<string | null>(null);
+
   async function openEditFor(id: string): Promise<void> {
     setSelectedId(id);
+    pendingEditIdRef.current = id;
     const p = await window.multizen.profiles.get(id);
-    if (p) setEditingProfile(p);
+    if (pendingEditIdRef.current !== id) return; // stale response — a newer open is in flight
+    if (p) {
+      setEditingProfile(p);
+    } else {
+      // Profile disappeared (deleted remotely) — close any open editor rather
+      // than leaving it pointing at a stale profile.
+      setEditingProfile(null);
+    }
   }
   const [showOnboarding, setShowOnboarding] = useState(
     () => !readPersisted<boolean>("onboarded", false),
