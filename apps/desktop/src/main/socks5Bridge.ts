@@ -172,6 +172,15 @@ async function handleSocksClient(client: Socket, upstream: ProxyConfig): Promise
   const targetPort = portBuf.readUInt16BE(0);
 
   // 3. Open the upstream tunnel.
+  // Track early client disconnection so we can abort the upstream connection
+  // if the browser disconnects while the dial is in progress.
+  let clientGone = false;
+  const onClientGoneDuringDial = (): void => {
+    clientGone = true;
+  };
+  client.once("close", onClientGoneDuringDial);
+  client.once("error", onClientGoneDuringDial);
+
   let upstreamSock: Socket;
   try {
     upstreamSock =
@@ -179,9 +188,20 @@ async function handleSocksClient(client: Socket, upstream: ProxyConfig): Promise
         ? await connectViaSocks5(targetHost, targetPort, upstream)
         : await connectViaHttpConnect(targetHost, targetPort, upstream);
   } catch (e) {
+    client.off("close", onClientGoneDuringDial);
+    client.off("error", onClientGoneDuringDial);
     client.write(replyBuffer(0x05)); // connection refused
     client.end();
     throw e;
+  }
+
+  client.off("close", onClientGoneDuringDial);
+  client.off("error", onClientGoneDuringDial);
+
+  // If the browser disconnected while we were dialing, abort immediately.
+  if (clientGone) {
+    upstreamSock.destroy();
+    return;
   }
 
   // 4. Tell the SOCKS5 client we're ready.

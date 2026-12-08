@@ -68,6 +68,9 @@ export class HttpConnector {
   private phase: HttpConnectorPhase = "idle";
   private count: number | undefined;
   private failure: string | undefined;
+  private connectGeneration = 0;
+  private cachedProtocolVersion = "2024-11-05";
+  private upstreamInitialized = false;
 
   get connectionError(): string | undefined {
     return this.failure;
@@ -124,10 +127,19 @@ export class HttpConnector {
       this.phase = "idle";
       return;
     }
+    // Close any existing transport before starting a new connection so the old
+    // catch block cannot close the new transport via stale closure state.
+    if (this.transport) {
+      const old = this.transport;
+      this.transport = null;
+      await old.close().catch(() => {});
+    }
+    const gen = ++this.connectGeneration;
     this.phase = "connecting";
     this.count = undefined;
     this.failure = undefined;
     this.pendingInitialize.clear();
+    this.upstreamInitialized = false;
     let stage = "MCP initialization";
     try {
       const transport = this.factory(this.buildSpec());
@@ -137,12 +149,17 @@ export class HttpConnector {
           const key = `${typeof m.id}:${m.id}`;
           if (this.pendingInitialize.delete(key) && "result" in m) {
             const version = (m.result as { protocolVersion?: unknown } | null)?.protocolVersion;
-            if (typeof version === "string") transport.setProtocolVersion?.(version);
+            if (typeof version === "string") {
+              transport.setProtocolVersion?.(version);
+              this.cachedProtocolVersion = version;
+            }
           }
         }
         this.onMessage?.(m);
       };
       transport.onclose = () => {
+        // Guard against stale handlers from a superseded connect() call.
+        if (this.connectGeneration !== gen) return;
         if (
           this.phase !== "terminated" &&
           this.phase !== "auth-required" &&
@@ -158,6 +175,7 @@ export class HttpConnector {
       const onerror = transport.onerror;
       try {
         await client.connect(transport as unknown as Transport, { timeout: 10_000, signal });
+        this.upstreamInitialized = true;
         stage = "MCP tools/list";
         let count = 0;
         let cursor: string | undefined;
@@ -188,14 +206,25 @@ export class HttpConnector {
     } catch (error) {
       this.phase = error instanceof UnauthorizedError ? "auth-required" : "failed";
       this.failure = `${stage} failed: ${connectionFailureReason(error)}`;
-      await this.transport?.close().catch(() => {});
-      throw error;
+      if (this.connectGeneration === gen) {
+        await this.transport?.close().catch(() => {});
+      }
+      // Rethrow with sanitized message so callers (e.g. GatewayRuntime) cannot
+      // expose raw upstream HTTP response bodies through status messages.
+      if (error instanceof UnauthorizedError) throw error;
+      throw new Error(this.failure);
     }
   }
 
   async send(message: JsonRpcMessage): Promise<void> {
     if (!this.transport || this.phase !== "connected") {
       throw new Error(`HTTP connector ${this.config.id} not connected (phase=${this.phase})`);
+    }
+    // The upstream session was already initialized during connect() validation.
+    // Forwarding a downstream initialize would start a second handshake on the
+    // same session ID, breaking server-side session state.
+    if (isRequest(message) && message.method === "initialize" && this.upstreamInitialized) {
+      return;
     }
     const initializeKey =
       isRequest(message) && message.method === "initialize"
@@ -207,7 +236,10 @@ export class HttpConnector {
     } catch (error) {
       if (initializeKey !== null) this.pendingInitialize.delete(initializeKey);
       this.phase = error instanceof UnauthorizedError ? "auth-required" : "failed";
-      throw error;
+      // Sanitize transport errors before propagating so raw upstream response
+      // bodies (which may contain sensitive data) cannot reach downstream callers.
+      const sanitized = sanitizeTransportError(error);
+      throw sanitized;
     }
   }
 
@@ -220,6 +252,22 @@ export class HttpConnector {
       await t.close();
     }
   }
+}
+
+/** Sanitize a transport error so raw upstream response bodies don't leak. */
+function sanitizeTransportError(error: unknown): Error {
+  if (error instanceof UnauthorizedError) return error;
+  if (error instanceof StreamableHTTPError)
+    return new Error(`server returned HTTP ${error.code}`);
+  if (error instanceof McpError) return error;
+  if (error instanceof Error) {
+    // Keep only a fixed-length prefix; drop any body content after the first newline.
+    const safe = error.message.split("\n")[0]?.slice(0, 120) ?? "transport error";
+    const e = new Error(safe);
+    e.name = error.name;
+    return e;
+  }
+  return new Error("transport error");
 }
 
 /** Only fixed descriptions and numeric codes reach the UI, never upstream payloads. */
