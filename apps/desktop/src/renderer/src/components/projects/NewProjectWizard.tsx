@@ -173,9 +173,11 @@ export function NewProjectWizard({
   }, [onProfilesChanged]);
 
   const close = useCallback(() => {
+    // Ignore dismissal while a setup operation or profile creation is in flight.
+    if (busy || profileCreating) return;
     reset();
     onClose();
-  }, [onClose, reset]);
+  }, [busy, onClose, profileCreating, reset]);
 
   const addDirectory = useCallback(async () => {
     const picked = await window.multizen.gateway.pickDirectory();
@@ -252,6 +254,7 @@ export function NewProjectWizard({
   const isLast = stepIndex === STEPS.length - 1;
   const blocking =
     step === "identity" ? idError : step === "server" ? serverError : null;
+  const anyBusy = busy || profileCreating;
 
   return (
     <Modal
@@ -281,14 +284,14 @@ export function NewProjectWizard({
           </>
         ) : (
           <>
-            <Button variant="ghost" size="sm" onClick={close} disabled={busy}>
+            <Button variant="ghost" size="sm" onClick={close} disabled={anyBusy}>
               Cancel
             </Button>
             {stepIndex > 0 && (
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={busy}
+                disabled={anyBusy}
                 onClick={() => setStep(STEPS[stepIndex - 1]!.id)}
               >
                 Back
@@ -299,15 +302,15 @@ export function NewProjectWizard({
                 variant="primary"
                 size="sm"
                 onClick={() => void submit()}
-                disabled={busy || idError !== null || serverError !== null}
+                disabled={anyBusy || idError !== null || serverError !== null}
               >
-                {busy ? "Creating…" : "Create project"}
+                {busy ? "Creating…" : profileCreating ? "Creating profile…" : "Create project"}
               </Button>
             ) : (
               <Button
                 variant="primary"
                 size="sm"
-                disabled={blocking !== null}
+                disabled={blocking !== null || anyBusy}
                 onClick={() => setStep(STEPS[stepIndex + 1]!.id)}
               >
                 Continue

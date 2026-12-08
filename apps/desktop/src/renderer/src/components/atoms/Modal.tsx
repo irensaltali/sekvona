@@ -286,6 +286,9 @@ let confirmHostSetter:
 // (treat as cancelled) so its caller never hangs.
 let pendingConfirmResolver: ((value: boolean) => void) | null = null;
 
+// Queue of pending confirm requests that arrived while a dialog is open.
+const confirmQueue: Array<{ opts: ConfirmOptions; resolve: (v: boolean) => void }> = [];
+
 export function ConfirmHost(): JSX.Element | null {
   const [state, setState] = useState<ConfirmHostState>({
     open: false,
@@ -301,13 +304,7 @@ export function ConfirmHost(): JSX.Element | null {
 
   const close = (value: boolean): void => {
     state.resolve?.(value);
-    // Dequeue next pending request, if any.
-    const next = confirmQueue.shift();
-    if (next) {
-      setState({ ...next.opts, open: true, resolve: next.resolve });
-    } else {
-      setState((s) => ({ ...s, open: false, resolve: undefined }));
-    }
+    setState((s) => ({ ...s, open: false, resolve: undefined }));
   };
 
   return (
