@@ -84,11 +84,21 @@ export function Modal({
   // Wrap onClose with the optional confirm gate.
   const tryClose = useCallback(async () => {
     if (closing) return;
-    if (confirmClose) {
-      const ok = await confirmClose();
-      if (!ok) return;
+    // Block concurrent dismiss attempts while the gate is awaited.
+    setClosing(true);
+    try {
+      if (confirmClose) {
+        const ok = await confirmClose();
+        if (!ok) {
+          setClosing(false);
+          return;
+        }
+      }
+      onClose();
+    } catch {
+      // confirmClose threw — treat as "don't close".
+      setClosing(false);
     }
-    onClose();
   }, [confirmClose, onClose, closing]);
 
   // Stack registration — first effect runs on mount, last on unmount.
@@ -270,6 +280,10 @@ interface ConfirmHostState extends ConfirmOptions {
 let confirmHostSetter:
   | ((next: ConfirmHostState) => void)
   | null = null;
+// The resolver for the currently-open confirm dialog. When a second confirm()
+// arrives before the first is answered we resolve the previous one with false
+// (treat as cancelled) so its caller never hangs.
+let pendingConfirmResolver: ((value: boolean) => void) | null = null;
 
 export function ConfirmHost(): JSX.Element | null {
   const [state, setState] = useState<ConfirmHostState>({
@@ -341,11 +355,21 @@ export function confirm(opts: ConfirmOptions): Promise<boolean> {
     // Fallback when host isn't mounted (rare — shouldn't happen).
     return Promise.resolve(window.confirm(opts.title));
   }
+  // If a previous dialog is still open, resolve it as false (cancelled) so the
+  // earlier caller is never stuck waiting forever.
+  if (pendingConfirmResolver !== null) {
+    pendingConfirmResolver(false);
+    pendingConfirmResolver = null;
+  }
   return new Promise((resolve) => {
+    pendingConfirmResolver = resolve;
     confirmHostSetter!({
       ...opts,
       open: true,
-      resolve,
+      resolve: (value: boolean) => {
+        pendingConfirmResolver = null;
+        resolve(value);
+      },
     });
   });
 }
