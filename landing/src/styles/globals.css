@@ -334,14 +334,18 @@ footer a { color: var(--fg-faint); transition: color 0.15s; }
 footer a:hover { color: var(--fg-muted); }
 footer .sep { opacity: 0.3; margin: 0 8px; }
 
-/* Scroll-reveal */
+/* Scroll-reveal: visible by default; observer adds the starting state only
+   after initialization, so content is accessible without JavaScript. */
 .anim-fade-up {
-  opacity: 0; transform: translateY(28px);
+  opacity: 1; transform: translateY(0);
   transition: opacity 0.55s ease, transform 0.55s ease;
 }
-.anim-fade-up.visible { opacity: 1; transform: translateY(0); }
+.anim-fade-up.reveal-ready {
+  opacity: 0; transform: translateY(28px);
+}
+.anim-fade-up.reveal-ready.visible { opacity: 1; transform: translateY(0); }
 @media (prefers-reduced-motion: reduce) {
-  .anim-fade-up { opacity: 1; transform: none; transition: none; }
+  .anim-fade-up, .anim-fade-up.reveal-ready { opacity: 1; transform: none; transition: none; }
 }
 
 /* Feature stagger delays */
