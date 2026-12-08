@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type JSX } from "react";
+import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import { Cloud, Check, Loader2, TriangleAlert, FileDown, RefreshCw, ChevronDown, ChevronRight } from "lucide-react";
 import { Button } from "../atoms/Button";
 import { CredentialBackupSection } from "../settings/CredentialBackupSection";
@@ -39,6 +39,8 @@ export function SyncSettings(): JSX.Element {
   const [connectId, setConnectId] = useState("");
   const [connecting, setConnecting] = useState(false);
   const [exporting, setExporting] = useState(false);
+  // Track any inflight patch so actions that depend on fresh config can await it.
+  const patchInFlight = useRef<Promise<void>>(Promise.resolve());
   const [library, setLibrary] = useState<BootstrapSummary | null>(null);
   const [syncingAll, setSyncingAll] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -97,6 +99,14 @@ export function SyncSettings(): JSX.Element {
     }
   }
 
+  // Serialized patch: returns the shared inflight promise so callers that need
+  // a fresh config (Test, Sync all, Connect) can await it before proceeding.
+  function schedulePatch(p: Partial<SyncConfigView>): Promise<void> {
+    const next = patchInFlight.current.then(() => patch(p));
+    patchInFlight.current = next.catch(() => {});
+    return next;
+  }
+
   async function saveSecret(kind: SecretKind): Promise<void> {
     const value = secretDrafts[kind] ?? "";
     setError(null);
@@ -113,6 +123,8 @@ export function SyncSettings(): JSX.Element {
   }
 
   async function testStorageCoordination(): Promise<void> {
+    // Await any pending config write so the test sees the latest settings.
+    await patchInFlight.current;
     setTesting(true);
     setError(null);
     setMessage(null);
@@ -169,6 +181,8 @@ export function SyncSettings(): JSX.Element {
   async function connectExisting(): Promise<void> {
     const id = connectId.trim();
     if (!id) return;
+    // Await any pending config write so the connection uses the latest settings.
+    await patchInFlight.current;
     setConnecting(true);
     setError(null);
     setMessage(null);
@@ -188,6 +202,8 @@ export function SyncSettings(): JSX.Element {
   const secretsPresent = diag?.secretsPresent;
 
   async function syncAllNow(): Promise<void> {
+    // Await any pending config write so sync uses the latest settings.
+    await patchInFlight.current;
     setSyncingAll(true);
     setError(null);
     setMessage(null);
@@ -211,7 +227,7 @@ export function SyncSettings(): JSX.Element {
         <input
           type="checkbox"
           checked={config.enabled}
-          onChange={(e) => void patch({ enabled: e.target.checked })}
+          onChange={(e) => void schedulePatch({ enabled: e.target.checked })}
           className="w-3.5 h-3.5 rounded accent-purple-500"
         />
         Enable Cloud Sync
@@ -229,34 +245,34 @@ export function SyncSettings(): JSX.Element {
         <TextField
           label="S3 endpoint"
           value={config.s3Endpoint}
-          onCommit={(v) => void patch({ s3Endpoint: v })}
+          onCommit={(v) => void schedulePatch({ s3Endpoint: v })}
           placeholder="s3.example.com"
           disabled={testing || saving}
         />
         <TextField
           label="Region"
           value={config.s3Region}
-          onCommit={(v) => void patch({ s3Region: v })}
+          onCommit={(v) => void schedulePatch({ s3Region: v })}
           placeholder="auto"
           disabled={testing || saving}
         />
         <TextField
           label="Bucket"
           value={config.s3Bucket}
-          onCommit={(v) => void patch({ s3Bucket: v })}
+          onCommit={(v) => void schedulePatch({ s3Bucket: v })}
           disabled={testing || saving}
         />
         <TextField
           label="Backup data prefix"
           value={config.s3Prefix}
-          onCommit={(v) => void patch({ s3Prefix: v })}
+          onCommit={(v) => void schedulePatch({ s3Prefix: v })}
           placeholder="profiles/"
           disabled={testing || saving}
         />
         <TextField
           label="Control prefix"
           value={config.controlPrefix}
-          onCommit={(v) => void patch({ controlPrefix: v })}
+          onCommit={(v) => void schedulePatch({ controlPrefix: v })}
           placeholder="sekvona-control"
           disabled={testing || saving}
         />
@@ -265,7 +281,7 @@ export function SyncSettings(): JSX.Element {
           value={String(config.leaseTtlMs)}
           onCommit={(v) => {
             const n = Number(v);
-            if (Number.isInteger(n) && n > 0) void patch({ leaseTtlMs: n });
+            if (Number.isInteger(n) && n > 0) void schedulePatch({ leaseTtlMs: n });
           }}
           placeholder="60000"
           disabled={testing || saving}
@@ -275,7 +291,7 @@ export function SyncSettings(): JSX.Element {
           value={String(config.renewalMs)}
           onCommit={(v) => {
             const n = Number(v);
-            if (Number.isInteger(n) && n > 0) void patch({ renewalMs: n });
+            if (Number.isInteger(n) && n > 0) void schedulePatch({ renewalMs: n });
           }}
           placeholder="15000"
           disabled={testing || saving}
@@ -285,7 +301,7 @@ export function SyncSettings(): JSX.Element {
           value={String(config.clockSkewSafetyMs)}
           onCommit={(v) => {
             const n = Number(v);
-            if (Number.isInteger(n) && n > 0) void patch({ clockSkewSafetyMs: n });
+            if (Number.isInteger(n) && n > 0) void schedulePatch({ clockSkewSafetyMs: n });
           }}
           placeholder="10000"
           disabled={testing || saving}
@@ -293,7 +309,7 @@ export function SyncSettings(): JSX.Element {
         <TextField
           label="Device name"
           value={config.deviceDisplayName}
-          onCommit={(v) => void patch({ deviceDisplayName: v })}
+          onCommit={(v) => void schedulePatch({ deviceDisplayName: v })}
           disabled={testing || saving}
         />
       </div>
@@ -302,7 +318,7 @@ export function SyncSettings(): JSX.Element {
         <input
           type="checkbox"
           checked={config.s3ForcePathStyle}
-          onChange={(e) => void patch({ s3ForcePathStyle: e.target.checked })}
+          onChange={(e) => void schedulePatch({ s3ForcePathStyle: e.target.checked })}
           className="w-3.5 h-3.5 rounded accent-purple-500"
         />
         Force path-style S3 addressing (required by some S3-compatible providers)

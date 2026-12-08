@@ -82,11 +82,13 @@ export function App(): JSX.Element {
   const pendingEditIdRef = useRef<string | null>(null);
 
   async function openEditFor(id: string): Promise<void> {
-    setSelectedId(id);
     pendingEditIdRef.current = id;
     const p = await window.multizen.profiles.get(id);
     if (pendingEditIdRef.current !== id) return; // stale response — a newer open is in flight
     if (p) {
+      // Update selection and editor together so selectedId (used by Export) always
+      // matches the visible editor — a failed lookup must not advance selectedId.
+      setSelectedId(id);
       setEditingProfile(p);
     } else {
       // Profile disappeared (deleted remotely) — close any open editor rather
