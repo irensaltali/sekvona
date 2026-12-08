@@ -191,12 +191,17 @@ export async function probeServer(
 
   const call = async (id: number, method: string, params?: unknown): Promise<JsonRpcResponse> => {
     const answered = new Promise<JsonRpcResponse>((res) => pending.set(id, res));
-    await transport!.send({
-      jsonrpc: "2.0",
-      id,
-      method,
-      ...(params !== undefined ? { params } : {}),
-    });
+    // Race the send itself against the deadline so a stalled transport does not
+    // outlive the probe's hard ceiling.
+    await Promise.race([
+      transport!.send({
+        jsonrpc: "2.0",
+        id,
+        method,
+        ...(params !== undefined ? { params } : {}),
+      }),
+      deadline,
+    ]);
     return Promise.race([answered, deadline]);
   };
 
@@ -227,14 +232,43 @@ export async function probeServer(
       capabilities?: Record<string, unknown>;
       serverInfo?: { name?: unknown; version?: unknown };
     };
+    // Reject a handshake that is missing the required fields or carries a
+    // non-string protocol version — a bare cast would silently accept garbage.
+    if (typeof result.protocolVersion !== "string" || result.protocolVersion.trim() === "") {
+      return {
+        ok: false,
+        durationMs: elapsed(),
+        error: "server initialize result is missing or has an invalid protocolVersion",
+        ...(stderr.length > 0 ? { stderr } : {}),
+      };
+    }
+    if (typeof result.capabilities !== "object" || result.capabilities === null) {
+      return {
+        ok: false,
+        durationMs: elapsed(),
+        error: "server initialize result is missing capabilities",
+        ...(stderr.length > 0 ? { stderr } : {}),
+      };
+    }
+    if (typeof result.serverInfo !== "object" || result.serverInfo === null) {
+      return {
+        ok: false,
+        durationMs: elapsed(),
+        error: "server initialize result is missing serverInfo",
+        ...(stderr.length > 0 ? { stderr } : {}),
+      };
+    }
     if (typeof result.protocolVersion === "string") {
       transport.setProtocolVersion?.(result.protocolVersion);
     }
 
-    // Completing the handshake means telling the server we are ready. Skipped
-    // silently on failure: the connection is already proven and we are about to
-    // close it anyway.
-    await transport.send({ jsonrpc: "2.0", method: "notifications/initialized" }).catch(() => {});
+    // Completing the handshake means telling the server we are ready. Race
+    // this send against the deadline so a stalled transport does not outlive
+    // the hard ceiling; failures are routed through the catch below.
+    await Promise.race([
+      transport.send({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      deadline,
+    ]).catch(() => {});
 
     let tools: { toolCount: number; toolNames: string[] } | null = null;
     if (result.capabilities?.["tools"] !== undefined) {
@@ -291,8 +325,15 @@ export async function probeServer(
     if (timer !== undefined) clearTimeout(timer);
     pending.clear();
     // Always tear down: a probe must not leave a child process or an SSE stream
-    // behind, including when it timed out or threw.
-    await transport?.close().catch(() => {});
+    // behind, including when it timed out or threw. Bound the close wait by the
+    // remaining budget so a stuck transport cannot stall the caller indefinitely.
+    if (transport) {
+      const closeTimeout = Math.max(0, timeoutMs - elapsed());
+      await Promise.race([
+        transport.close().catch(() => {}),
+        new Promise<void>((r) => setTimeout(r, closeTimeout + 2000).unref?.()),
+      ]);
+    }
   }
 }
 

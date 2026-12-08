@@ -445,8 +445,16 @@ export class S3Coordinator {
    * still holding a fencing token from before the deletion is fenced out — its
    * tokens belong to an earlier generation and can never match. Idempotent by
    * `operationId`. Reviving a non-tombstoned profile is a no-op success.
+   *
+   * Pass `tombstoneGeneration` to bind the revive to a specific tombstone — if
+   * the profile has since been re-tombstoned at a different generation the call
+   * will throw rather than silently clear the wrong tombstone.
    */
-  async reviveProfile(profileId: string, operationId: string): Promise<ReviveResult> {
+  async reviveProfile(
+    profileId: string,
+    operationId: string,
+    tombstoneGeneration?: number,
+  ): Promise<ReviveResult> {
     assertSafeProfileId(profileId);
     await this.ensureWritable();
     const { result } = await this.runCas<ReviveResult>(profileId, (loaded) =>
@@ -510,6 +518,7 @@ export class S3Coordinator {
   private applyRevive(
     loaded: LoadedState,
     operationId: string,
+    tombstoneGeneration?: number,
   ): { replay: ReviveResult } | { next: ProfileState; result: ReviveResult } {
     const s = loaded.state;
     if (
@@ -522,6 +531,15 @@ export class S3Coordinator {
     // Not tombstoned → nothing to revive; idempotent success without a bump.
     if (s.tombstone === null) {
       return { replay: { state: toBackendState(s), revived: true } };
+    }
+    // If the caller bound the revive to a specific tombstone generation, verify
+    // it matches. A mismatch means the profile was re-tombstoned at a different
+    // generation (another delete happened after the caller read the tombstone).
+    if (tombstoneGeneration !== undefined && s.tombstone.generation !== tombstoneGeneration) {
+      throw syncError(SyncErrorCode.Internal, "revive tombstoneGeneration mismatch: profile was re-tombstoned", {
+        presented: tombstoneGeneration,
+        current: s.tombstone.generation,
+      });
     }
     const now = this.effectiveNow(loaded.serverDateMs);
     const generation = s.generation + 1;
@@ -982,14 +1000,14 @@ export class S3Coordinator {
 
   /**
    * Optional strict cleanup of a tombstoned profile's immutable revision-history
-   * objects. Because history records live in a SHARED `<prefix>/revisions/`
-   * namespace (not profile-scoped in the key), we decode each candidate and
-   * delete ONLY records whose `profileId` matches — never another profile's
-   * history, never the state document, never the tombstone. Best-effort:
+   * objects. History records are now profile-scoped under
+   * `profiles/<id>/revisions/`, so the listing is exactly this profile's own
+   * records — no cross-profile scanning or JSON-body decode required. Best-effort:
    * returns a warning string if any delete/list step failed, else undefined.
    */
   private async cleanupHistory(profileId: string): Promise<string | undefined> {
-    const prefix = `${this.controlPrefix.replace(/^\/+/, "").replace(/\/+$/, "")}/revisions/`;
+    const p = this.controlPrefix.replace(/^\/+/, "").replace(/\/+$/, "");
+    const prefix = `${p}/profiles/${profileId}/revisions/`;
     let continuationToken: string | undefined;
     let failures = 0;
     let scanned = 0;
@@ -1004,16 +1022,6 @@ export class S3Coordinator {
             return `history cleanup stopped at scan cap (${this.maxScanKeys})`;
           }
           scanned += 1;
-          let belongs = false;
-          try {
-            const got = await this.store.get(key);
-            const parsed = JSON.parse(got.text) as { profileId?: unknown };
-            belongs = parsed?.profileId === profileId;
-          } catch {
-            // Unreadable/foreign record — never delete what we cannot confirm.
-            continue;
-          }
-          if (!belongs) continue;
           try {
             await this.store.deleteStrict(key);
           } catch {

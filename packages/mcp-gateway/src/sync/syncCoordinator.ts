@@ -392,7 +392,10 @@ export class ProjectSyncCoordinator {
     // demand the tombstone's own revision, and the tie would keep going to the
     // tombstone — making resurrection impossible.
     const tombstone = await this.readTombstone(projectId);
-    const tombstoneRevision = tombstone?.revision ?? 0;
+    // Guard: only trust the tombstone revision if its project field is correct.
+    // A structurally valid but misrouted tombstone must not gate our revision.
+    const tombstoneRevision =
+      tombstone !== null && tombstone.project === projectId ? tombstone.revision : 0;
     if (!allowRecreation && tombstone && tombstone.revision >= (current?.record.envelope.revision ?? 0)) {
       return this.buildConflict(projectId, config, envelope, revision, tombstone);
     }
@@ -420,6 +423,11 @@ export class ProjectSyncCoordinator {
       return { kind: "published", projectId, revision, envelope };
     }
 
+    // Guard: only trust the head revision if the envelope describes this project.
+    // A misrouted or forged head with a different project id must not set our baseline.
+    if (current.record.envelope.project !== projectId) {
+      return this.buildConflict(projectId, config, envelope, revision);
+    }
     const remoteRevision = Math.max(current.record.envelope.revision, tombstoneRevision);
     if (revision <= remoteRevision) {
       // Remote already at/ahead of our revision: do not overwrite. Keep both.
@@ -441,6 +449,17 @@ export class ProjectSyncCoordinator {
         return this.buildConflict(projectId, config, envelope, revision, fresh?.record.envelope);
       }
       throw err;
+    }
+    // After a successful CAS, re-check the tombstone under the new head. A
+    // concurrent deletion at the same revision wins (restore will select it),
+    // so return a conflict instead of incorrectly claiming "published".
+    const freshTombstone = await this.readTombstone(projectId);
+    if (
+      freshTombstone !== null &&
+      freshTombstone.project === projectId &&
+      freshTombstone.revision >= revision
+    ) {
+      return this.buildConflict(projectId, config, envelope, revision, freshTombstone);
     }
     await this.writeHistory(projectId, revision, body);
     // Housekeeping after the head is safely advanced, never before: a prune that
