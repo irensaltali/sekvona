@@ -118,10 +118,36 @@ export const DEFAULT_ARGON2ID_KDF: Argon2idKdfParams = {
  * read from the object store; without a ceiling, `memoryKib: 1 << 30` turns any
  * read attempt into an out-of-memory kill. 1 GiB is far above anything we emit
  * (64 MiB) and far below a denial of service.
+ *
+ * @deprecated Use ALLOWED_ARGON2ID_PARAMS allowlist instead of these per-field
+ * caps. Kept for reference only.
  */
 export const MAX_ARGON2ID_MEMORY_KIB = 1024 * 1024;
 export const MAX_ARGON2ID_ITERATIONS = 16;
 export const MAX_ARGON2ID_PARALLELISM = 16;
+
+/**
+ * Allowlist of accepted Argon2id parameter tuples. An attacker-controlled header
+ * must exactly match one of these; individual per-field caps are insufficient
+ * because combinations like m=1GiB + t=16 + p=16 still exhaust resources.
+ */
+const ALLOWED_ARGON2ID_PARAMS: ReadonlyArray<{
+  memoryKib: number;
+  iterations: number;
+  parallelism: number;
+  keyLenBytes: number;
+}> = [DEFAULT_ARGON2ID_KDF];
+
+/**
+ * Allowlist of accepted scrypt parameter tuples. Prevents an unauthenticated
+ * header from requesting arbitrary N/r/p before the GCM tag is verified.
+ */
+const ALLOWED_SCRYPT_PARAMS: ReadonlyArray<{
+  n: number;
+  r: number;
+  p: number;
+  keyLenBytes: number;
+}> = [DEFAULT_KDF];
 
 /**
  * scrypt with n=2^15,r=8,p=1 needs ~128 * N * r bytes ≈ 32 MiB of memory. Node's
@@ -220,6 +246,22 @@ function deriveScryptKey(password: string, saltHex: string, kdf: ScryptKdfParams
   if (kdf.keyLenBytes !== 32) {
     throw new CryptoError("keyLenBytes must be 32 for AES-256", "params");
   }
+  // Validate against the allowlist before the synchronous, event-loop-blocking
+  // scrypt call. Individual per-field caps still permit combinations that can
+  // exhaust memory or stall the process before GCM can reject the header.
+  const allowed = ALLOWED_SCRYPT_PARAMS.find(
+    (a) =>
+      a.n === kdf.n &&
+      a.r === kdf.r &&
+      a.p === kdf.p &&
+      a.keyLenBytes === kdf.keyLenBytes,
+  );
+  if (!allowed) {
+    throw new CryptoError(
+      `scrypt params {n:${kdf.n},r:${kdf.r},p:${kdf.p}} not in allowlist`,
+      "params",
+    );
+  }
   const salt = saltBytes(saltHex);
   try {
     return scryptSync(Buffer.from(password, "utf8"), salt, kdf.keyLenBytes, {
@@ -251,34 +293,19 @@ async function deriveArgon2idKey(
   if (kdf.keyLenBytes !== 32) {
     throw new CryptoError("keyLenBytes must be 32 for AES-256", "params");
   }
-  if (!Number.isInteger(kdf.parallelism) || kdf.parallelism < 1) {
-    throw new CryptoError(`argon2id parallelism must be >= 1, got ${kdf.parallelism}`, "params");
-  }
-  if (kdf.parallelism > MAX_ARGON2ID_PARALLELISM) {
+  // Validate against the allowlist of accepted parameter tuples before any
+  // expensive work. Individual per-field caps are insufficient; a header with
+  // m=MAX, t=MAX, p=MAX can still exhaust resources.
+  const allowed = ALLOWED_ARGON2ID_PARAMS.find(
+    (a) =>
+      a.memoryKib === kdf.memoryKib &&
+      a.iterations === kdf.iterations &&
+      a.parallelism === kdf.parallelism &&
+      a.keyLenBytes === kdf.keyLenBytes,
+  );
+  if (!allowed) {
     throw new CryptoError(
-      `argon2id parallelism ${kdf.parallelism} exceeds cap ${MAX_ARGON2ID_PARALLELISM}`,
-      "params",
-    );
-  }
-  if (!Number.isInteger(kdf.iterations) || kdf.iterations < 1) {
-    throw new CryptoError(`argon2id iterations must be >= 1, got ${kdf.iterations}`, "params");
-  }
-  if (kdf.iterations > MAX_ARGON2ID_ITERATIONS) {
-    throw new CryptoError(
-      `argon2id iterations ${kdf.iterations} exceeds cap ${MAX_ARGON2ID_ITERATIONS}`,
-      "params",
-    );
-  }
-  // RFC 9106 requires m >= 8p; below that the algorithm is undefined.
-  if (!Number.isInteger(kdf.memoryKib) || kdf.memoryKib < 8 * kdf.parallelism) {
-    throw new CryptoError(
-      `argon2id memoryKib must be an integer >= 8*parallelism, got ${kdf.memoryKib}`,
-      "params",
-    );
-  }
-  if (kdf.memoryKib > MAX_ARGON2ID_MEMORY_KIB) {
-    throw new CryptoError(
-      `argon2id memoryKib ${kdf.memoryKib} exceeds cap ${MAX_ARGON2ID_MEMORY_KIB}`,
+      `argon2id params {memoryKib:${kdf.memoryKib},iterations:${kdf.iterations},parallelism:${kdf.parallelism}} not in allowlist`,
       "params",
     );
   }

@@ -23,6 +23,7 @@
  */
 
 import { createHash, timingSafeEqual } from "node:crypto";
+import { isIPv4 } from "node:net";
 
 import { isSafeId, type ProjectId, type ServerId } from "./ids.js";
 
@@ -100,13 +101,17 @@ function firstHeader(v: string | string[] | undefined): string | undefined {
   return v;
 }
 
-/** True when a hostname (no port) is a loopback literal or "localhost". */
+/** True when a hostname (no port) is a loopback literal. "localhost" is NOT accepted — it is a DNS name, not a literal, and can be rebounded. Only 127.0.0.0/8 IPv4 literals and ::1 are loopback. */
 export function isLoopbackHost(hostname: string): boolean {
   const h = hostname.toLowerCase();
-  if (h === "localhost") return true;
-  if (h === "127.0.0.1" || h.startsWith("127.")) return true;
+  // IPv6 loopback literal only.
   if (h === "::1" || h === "[::1]") return true;
-  return false;
+  // Strip brackets from IPv6 for isIPv4 guard below.
+  const bare = h.startsWith("[") ? h.slice(1, -1) : h;
+  // Must be a valid IPv4 literal in 127.0.0.0/8.
+  if (!isIPv4(bare)) return false;
+  const parts = bare.split(".");
+  return parts[0] === "127";
 }
 
 function splitAuthority(authority: string): { host: string; port?: string } {
@@ -232,7 +237,16 @@ export class Router {
   }
 
   private checkAuth(project: ProjectId, req: RouterRequest): RouteDenied | null {
-    const policy = this.policyFor(project) ?? { authRequired: false };
+    const policy = this.policyFor(project);
+    if (policy === undefined) {
+      // Policy lookup returned nothing — fail closed rather than allowing access.
+      return {
+        ok: false,
+        status: 503,
+        reason: "unauthorized",
+        message: "Auth policy unavailable",
+      };
+    }
     if (!policy.authRequired) return null; // Default: no auth.
     const expected = policy.expectedToken;
     const provided = parseBearer(firstHeader(req.headers["authorization"]));

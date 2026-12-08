@@ -146,20 +146,24 @@ export async function atomicSwap(
 
   const liveExisted = await fs.exists(liveDir);
   let movedLiveAside = false;
+  let stagingMoved = false;
 
   try {
     if (liveExisted) {
       await fs.rename(liveDir, backupDir);
       movedLiveAside = true;
     }
+    stagingMoved = true;
     await fs.rename(stagingDir, liveDir);
     return { backupDir };
   } catch (err) {
     // Roll back: restore the original live directory if we moved it aside.
     if (movedLiveAside) {
       try {
-        // Clear any partial live dir left by a failed staging rename.
-        if (await fs.exists(liveDir)) {
+        // Only remove the live dir if we know we moved staging there (i.e. the
+        // staging→live rename was attempted). Never remove a liveDir that another
+        // concurrent operation may have placed there.
+        if (stagingMoved && (await fs.exists(liveDir))) {
           await fs.remove(liveDir);
         }
         await fs.rename(backupDir, liveDir);
