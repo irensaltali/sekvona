@@ -1780,19 +1780,6 @@ export class SyncController {
     }
 
     const coordinator = await this.coordinator();
-    const remoteState = await coordinator.getState(profileId);
-    const remote =
-      remoteState.kind === "not-found"
-        ? { revision: NO_REVISION, latestSnapshotId: null as string | null }
-        : {
-            revision: remoteState.state.currentRevision,
-            latestSnapshotId: remoteState.state.latestSnapshotId,
-          };
-    if (remote.revision === NO_REVISION || !remote.latestSnapshotId) {
-      throw syncError(SyncErrorCode.RevisionNotFound, "no remote snapshot for that id", {
-        profileId,
-      });
-    }
 
     const secrets = await this.secretValuesForRedaction();
     const dataDir = join(this.deps.profilesRoot, profileId);
@@ -1808,10 +1795,10 @@ export class SyncController {
       );
     }
 
-    // Acquire the coordination lease BEFORE any download/restore so this device
-    // is the single writer for the whole pairing. Install auto-renewal so a long
-    // restore can't outlive the lease. acquire() fails closed against an active
-    // peer lease (never steals it).
+    // Acquire the coordination lease BEFORE reading the remote state so this
+    // device is the single writer during the whole pairing. A peer can publish
+    // and release between a pre-acquire getState and the acquire, causing the
+    // restore to install and record an obsolete snapshot.
     this.emit({ profileId, phase: "acquiring", message: "Acquiring lease…" });
     const acquired = await coordinator.acquire(profileId, this.newOperationId());
     this.installLease(profileId, {
@@ -1820,6 +1807,19 @@ export class SyncController {
       expiresAtMs: acquired.lease.leaseExpiresAt,
       renewalMs: acquired.lease.recommendedRenewalMs,
     });
+    // Capture the lease object so we can verify it is still held before install.
+    const acquiredLeaseRef = this.leases.get(profileId)!;
+
+    // Read authoritative remote state under the acquired lease.
+    const remote = {
+      revision: acquired.state.currentRevision,
+      latestSnapshotId: acquired.state.latestSnapshotId,
+    };
+    if (remote.revision === NO_REVISION || !remote.latestSnapshotId) {
+      throw syncError(SyncErrorCode.RevisionNotFound, "no remote snapshot for that id", {
+        profileId,
+      });
+    }
 
     // Rollback bookkeeping.
     let installed = false; // staging renamed into final dataDir
@@ -1837,10 +1837,9 @@ export class SyncController {
       const manifest = await this.readManifestFrom(stagingDir);
       this.validateRestoredManifest(manifest, profileId);
 
-      // Verify the lease is still held and unexpired before installing.
-      if (this.leases.get(profileId) !== this.leases.get(profileId) ||
-          !this.leases.has(profileId) ||
-          (this.leases.get(profileId)!.expiresAtMs <= Date.now())) {
+      // Verify the exact lease we acquired is still held and unexpired before
+      // installing — a long download can outlive the lease lifetime.
+      if (this.leases.get(profileId) !== acquiredLeaseRef || acquiredLeaseRef.expiresAtMs <= Date.now()) {
         throw syncError(SyncErrorCode.LeaseExpired, "Lease lost during restore — aborting install", { profileId });
       }
 
