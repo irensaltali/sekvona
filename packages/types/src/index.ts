@@ -174,10 +174,30 @@ export interface ExtensionConfig {
    *    via `dir`. */
   scope: "shared" | "profile";
   /** Install directory relative to the profile's dataDir (e.g. "extensions/<uuid>").
-   *  Used only for scope "profile" (legacy / local); "" for shared entries. */
+   *  Used only for scope "profile" (legacy / local); "" for shared entries.
+   *  Must be a relative path with no leading slash and no ".." traversal segments.
+   *  Always validate with {@link assertSafeExtensionDir} before joining to a root. */
   dir: string;
   /** How it was added. */
   source: "web-store" | "file" | "folder";
+}
+
+/**
+ * Reject any `dir` value that could escape the profile's dataDir when joined.
+ * Throws for absolute paths, ".." segments, or leading slashes. The empty
+ * string ("") is accepted for shared-scope entries that have no dir.
+ */
+export function assertSafeExtensionDir(dir: string): void {
+  if (dir === "") return;
+  if (dir.startsWith("/") || dir.startsWith("\\")) {
+    throw new Error(`ExtensionConfig.dir must be relative, got: ${JSON.stringify(dir)}`);
+  }
+  const parts = dir.split(/[/\\]/);
+  for (const part of parts) {
+    if (part === ".." || part === ".") {
+      throw new Error(`ExtensionConfig.dir must not contain traversal segments, got: ${JSON.stringify(dir)}`);
+    }
+  }
 }
 
 export interface Profile {

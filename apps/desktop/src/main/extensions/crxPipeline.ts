@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import extract from "extract-zip";
@@ -8,6 +8,11 @@ import type { ExtensionConfig } from "@multizen/types";
 import { storeEntryDir } from "./extensionStore.ts";
 
 const MAX_UNPACKED_BYTES = 150 * 1024 * 1024; // ~150 MB cap per extension
+/** Guard against oversized compressed inputs before spending I/O on extraction. */
+const MAX_COMPRESSED_BYTES = MAX_UNPACKED_BYTES;
+
+/** Semver-like version string safe for use as a directory name component. */
+const SAFE_VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$/;
 
 interface CrxUnwrapResult {
   /** Path to the inner zip (or the original path when the input wasn't a CRX). */
@@ -61,11 +66,20 @@ export async function unpackToStore(input: UnpackToStoreInput): Promise<Extensio
     if (info.isDirectory()) {
       await cp(source, staging, { recursive: true });
     } else {
+      // Cap compressed size before extraction to prevent decompression bombs.
+      if (info.size > MAX_COMPRESSED_BYTES) {
+        throw new Error(
+          `Extension archive is too large (${Math.round(info.size / 1024 / 1024)} MB > ${Math.round(MAX_COMPRESSED_BYTES / 1024 / 1024)} MB limit).`,
+        );
+      }
       const unwrapped = await crxToZip(source, staging);
       publicKey = unwrapped.publicKey;
       await extract(unwrapped.zipPath, { dir: staging });
       if (unwrapped.zipPath !== source) await rm(unwrapped.zipPath, { force: true });
     }
+
+    // Reject any symlinks in the staged tree that escape the staging directory.
+    await assertNoEscapingSymlinks(staging);
 
     const root = await resolveManifestRoot(staging);
     const manifestPath = join(root, "manifest.json");
@@ -110,12 +124,26 @@ export async function unpackToStore(input: UnpackToStoreInput): Promise<Extensio
       id = await contentHashId(root);
     }
     const version = manifest.version ?? "";
+    // Validate version before using it as a directory path component; a crafted
+    // version string with traversal segments could escape the store directory.
+    if (version !== "" && !SAFE_VERSION_RE.test(version)) {
+      throw new Error(`Extension manifest.version contains unsafe characters: ${version}`);
+    }
     const name = await resolveName(manifest, root);
 
     const finalDir = storeEntryDir(storeRoot, id, version);
     if (existsSync(finalDir)) {
-      // Already in the store (same id+version) — reuse, discard our stage. This
-      // is the dedup + concurrent-install convergence point.
+      // Already in the store (same id+version) — verify content hash matches
+      // before reusing, to prevent a different import claiming the same id+version
+      // and returning while Chromium loads unrelated bytes already on disk.
+      const existingHash = await contentHashId(finalDir).catch(() => null);
+      const incomingHash = await contentHashId(root);
+      if (existingHash !== null && existingHash !== incomingHash) {
+        throw new Error(
+          `Extension id+version collision: existing store entry has different contents (id=${id}, version=${version}).`,
+        );
+      }
+      // Hashes match (or existing unreadable) — reuse, discard our stage.
       await rm(staging, { recursive: true, force: true }).catch(() => {});
     } else {
       await mkdir(join(finalDir, ".."), { recursive: true });
@@ -324,6 +352,37 @@ async function contentHashId(dir: string): Promise<string> {
     hash.update(await readFile(join(dir, rel)));
   }
   return hashToId(hash.digest());
+}
+
+/**
+ * Walk the staged tree and reject any symlink whose resolved target lives
+ * outside the staging directory. This prevents a crafted ZIP or directory copy
+ * from escaping the store via a symlink (read OR write path).
+ */
+async function assertNoEscapingSymlinks(staging: string): Promise<void> {
+  const resolvedStaging = await realpath(staging);
+  const stack = [staging];
+  while (stack.length) {
+    const dir = stack.pop()!;
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+      const abs = join(dir, e.name);
+      if (e.isSymbolicLink()) {
+        let resolved: string;
+        try {
+          resolved = await realpath(abs);
+        } catch {
+          // Dangling symlink — reject it.
+          throw new Error(`Extension contains a dangling symlink: ${abs}`);
+        }
+        if (!resolved.startsWith(resolvedStaging + "/") && resolved !== resolvedStaging) {
+          throw new Error(`Extension contains a symlink that escapes the staging directory: ${abs} → ${resolved}`);
+        }
+      } else if (e.isDirectory()) {
+        stack.push(abs);
+      }
+    }
+  }
 }
 
 /** If `dir` has no manifest.json but a single subdirectory that does, return it. */

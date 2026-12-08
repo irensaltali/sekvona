@@ -294,10 +294,10 @@ test("tombstone: concurrent takeover fences the stale deleter (CAS re-read)", as
 test("tombstone with cleanupHistory: removes only this profile's revision records, keeps tombstone", async () => {
   const store = new InMemoryConditionalObjectStore({ nowMs: 1_000_000 });
   const a = mk(store, "dev-a");
-  // Two profiles each publish → each writes a revisions/* record.
+  // Two profiles each publish → each writes a profiles/<id>/revisions/* record.
   const p1 = await commitProfile(a, "p1", "s1");
   await commitProfile(a, "p2", "s2");
-  const revBefore = store.keys().filter((k) => k.startsWith("control/revisions/"));
+  const revBefore = store.keys().filter((k) => k.includes("/revisions/"));
   assert.equal(revBefore.length, 2);
 
   const del = await a.tombstoneProfile("p1", {
@@ -309,7 +309,7 @@ test("tombstone with cleanupHistory: removes only this profile's revision record
   assert.equal(del.tombstoned, true);
 
   // Only p2's revision record remains; the tombstone (state.json) is untouched.
-  const revAfter = store.keys().filter((k) => k.startsWith("control/revisions/"));
+  const revAfter = store.keys().filter((k) => k.includes("/revisions/"));
   assert.equal(revAfter.length, 1);
   assert.ok(store.has(stateKey(PREFIX, "p1")), "tombstone state.json is never deleted");
 });

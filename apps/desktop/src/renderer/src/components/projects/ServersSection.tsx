@@ -113,7 +113,15 @@ export function ServersSection({
       onError(problem);
       return;
     }
-    const input = serverDraftToInput(editor.draft);
+    const base = serverDraftToInput(editor.draft);
+    // Preserve disabled flag on edit — serverDraftToInput has no disabled field,
+    // and updateServer defaults to disabled:false, which would re-enable a server
+    // the operator deliberately turned off.
+    const originalDisabled =
+      editor.kind === "edit"
+        ? (project.servers.find((s) => s.id === editor.serverId)?.disabled ?? false)
+        : false;
+    const input = editor.kind === "edit" ? { ...base, disabled: originalDisabled } : base;
     const ok =
       editor.kind === "add"
         ? await run(() => window.multizen.gateway.addServer(project.id, input))

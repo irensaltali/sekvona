@@ -60,18 +60,38 @@ export interface SettingsPullOutcome {
 export class SettingsSync {
   /** Last snapshot published, so an unchanged save does not burn a revision. */
   private lastPublished: SharedSettings | null = null;
+  /** Serialization chain: at most one push in-flight at a time. */
+  private pushChain: Promise<boolean> = Promise.resolve(false);
+  /** Next value to push once the in-flight push completes; null = none pending. */
+  private pendingPush: SharedSettings | null = null;
 
   constructor(private readonly deps: SettingsSyncDeps) {}
 
   /**
    * Publish the shared subset if it differs from the last thing we published.
    *
+   * Serializes concurrent calls: only one write is in-flight at a time and the
+   * latest value is used, so two rapid saves cannot both pick up the same
+   * revision and cause stale-snapshot caching on conflict.
+   *
    * Returns true when a write was attempted. Failures are swallowed: settings are
    * authoritative locally, so a bucket problem must never block a preference
    * change, and the next pass will pick it up.
    */
-  async push(): Promise<boolean> {
+  push(): Promise<boolean> {
     const shared = toSharedSettings(this.deps.getSettings());
+    // Always record the latest desired value so the trailing write uses it.
+    this.pendingPush = shared;
+    // Chain the actual write after the current in-flight one. The chain never
+    // rejects so callers don't need to catch it, but we return the result.
+    this.pushChain = this.pushChain.then(() => this._doPush()).catch(() => false);
+    return this.pushChain;
+  }
+
+  private async _doPush(): Promise<boolean> {
+    const shared = this.pendingPush;
+    this.pendingPush = null;
+    if (shared === null) return false;
     if (this.lastPublished !== null && sharedSettingsEqual(this.lastPublished, shared)) {
       return false;
     }
@@ -82,9 +102,12 @@ export class SettingsSync {
       .publishDocument("shared", SETTINGS_DOCUMENT, shared as unknown as JsonValue)
       .catch(() => null);
     if (result === null) return false;
-    // Record the attempt either way: on a conflict the remote already holds a
-    // newer document, and the next pull reconciles us to it.
-    this.lastPublished = shared;
+    // Only cache the snapshot when the write actually landed; a conflict means
+    // the remote holds a newer revision that the next pull will adopt, so we
+    // must not suppress that push by marking our stale copy as already-sent.
+    if (result.kind === "published") {
+      this.lastPublished = shared;
+    }
     return result.kind === "published";
   }
 
@@ -114,6 +137,9 @@ export class SettingsSync {
     const changed = Object.keys(patch);
     if (changed.length === 0) return { applied: false, changed: [], reason: "unchanged" };
 
+    // Apply the patch first. If it fails (e.g. transient disk error), propagate
+    // the error so the caller can retry rather than silently treating this
+    // revision as already applied on the next pull.
     await this.deps.applyPatch(patch);
     // Remember what the world now looks like, so the change we just accepted is
     // not immediately republished as if it were a local edit.

@@ -69,11 +69,17 @@ export function fakeStdioFactory(
         if ("id" in message && "method" in message && message.id !== undefined) {
           const req = message as { id: string | number; method: string; params?: unknown };
           queueMicrotask(() => {
-            this.onmessage?.({
-              jsonrpc: "2.0",
-              id: req.id,
-              result: { echoed: req.method, params: req.params ?? null },
-            });
+            // Return a proper MCP initialize result so ServerProbe's field
+            // validation (protocolVersion / capabilities / serverInfo) passes.
+            const result =
+              req.method === "initialize"
+                ? {
+                    protocolVersion: "2024-11-05",
+                    capabilities: {},
+                    serverInfo: { name: "fake-upstream", version: "0.0.0" },
+                  }
+                : { echoed: req.method, params: req.params ?? null };
+            this.onmessage?.({ jsonrpc: "2.0", id: req.id, result });
           });
         }
       },

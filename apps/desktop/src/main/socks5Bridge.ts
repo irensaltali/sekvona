@@ -37,6 +37,9 @@ interface BridgeHandle {
 }
 
 const byProfile = new Map<ProfileId, BridgeHandle>();
+/** Per-profile in-flight start promises — prevents concurrent startBridgeForProfile
+ *  calls from each binding a port and leaving the overwritten listener untracked. */
+const startingByProfile = new Map<ProfileId, Promise<string>>();
 
 /** Rate-limit the per-request bridge failure logs. A dead/blocked upstream
  *  proxy fails EVERY CONNECT (e.g. "403 Forbidden"), which floods stderr with
@@ -56,9 +59,21 @@ export async function startBridgeForProfile(
   const existing = byProfile.get(profileId);
   if (existing) return `socks5://127.0.0.1:${existing.port}`;
 
-  const handle = await startBridge(upstream);
-  byProfile.set(profileId, handle);
-  return `socks5://127.0.0.1:${handle.port}`;
+  // Serialize concurrent starts: two callers racing here would each bind a port
+  // and the second handle would be lost, creating an untracked listener.
+  const inFlight = startingByProfile.get(profileId);
+  if (inFlight) return inFlight;
+
+  const promise = startBridge(upstream).then((handle) => {
+    byProfile.set(profileId, handle);
+    startingByProfile.delete(profileId);
+    return `socks5://127.0.0.1:${handle.port}`;
+  }).catch((err) => {
+    startingByProfile.delete(profileId);
+    throw err;
+  });
+  startingByProfile.set(profileId, promise);
+  return promise;
 }
 
 export async function stopBridgeForProfile(profileId: ProfileId): Promise<void> {
@@ -127,9 +142,20 @@ async function startBridge(upstream: ProxyConfig): Promise<BridgeHandle> {
   };
 }
 
-async function handleSocksClient(client: Socket, upstream: ProxyConfig): Promise<void> {
+async function handleSocksClient(
+  client: Socket,
+  upstream: ProxyConfig,
+  setupTimeoutMs = 30_000,
+): Promise<void> {
   client.setNoDelay(true);
   const reader = new BufferedReader(client);
+
+  // Bound the entire SOCKS setup phase (greeting → dial → tunnel confirm) so a
+  // stalling proxy or slow client can't hold a socket open indefinitely before
+  // the data pipe takes over.
+  const setupDeadline = setTimeout(() => {
+    client.destroy(new Error("SOCKS setup timed out"));
+  }, setupTimeoutMs);
 
   // 1. Greeting: VER + NMETHODS + METHODS[NMETHODS]
   const greeting = await reader.read(2);
@@ -156,7 +182,24 @@ async function handleSocksClient(client: Socket, upstream: ProxyConfig): Promise
   } else if (atyp === 0x03) {
     const lenByte = await reader.read(1);
     const len = lenByte[0] ?? 0;
+    if (len === 0) {
+      client.write(replyBuffer(0x04)); // host unreachable
+      client.end();
+      return;
+    }
     const nameBuf = await reader.read(len);
+    // Validate that every byte is a printable ASCII character (0x20–0x7E).
+    // The raw bytes may have the high bit set (non-ASCII), which Node's ASCII
+    // decoder silently masks; a crafted domain with control characters or
+    // embedded nulls could slip through into the HTTP CONNECT line otherwise.
+    for (let i = 0; i < nameBuf.length; i++) {
+      const b = nameBuf[i] ?? 0;
+      if (b < 0x20 || b > 0x7e) {
+        client.write(replyBuffer(0x04));
+        client.end();
+        return;
+      }
+    }
     targetHost = nameBuf.toString("ascii");
   } else if (atyp === 0x04) {
     const b = await reader.read(16);
@@ -172,6 +215,15 @@ async function handleSocksClient(client: Socket, upstream: ProxyConfig): Promise
   const targetPort = portBuf.readUInt16BE(0);
 
   // 3. Open the upstream tunnel.
+  // Track early client disconnection so we can abort the upstream connection
+  // if the browser disconnects while the dial is in progress.
+  let clientGone = false;
+  const onClientGoneDuringDial = (): void => {
+    clientGone = true;
+  };
+  client.once("close", onClientGoneDuringDial);
+  client.once("error", onClientGoneDuringDial);
+
   let upstreamSock: Socket;
   try {
     upstreamSock =
@@ -179,9 +231,21 @@ async function handleSocksClient(client: Socket, upstream: ProxyConfig): Promise
         ? await connectViaSocks5(targetHost, targetPort, upstream)
         : await connectViaHttpConnect(targetHost, targetPort, upstream);
   } catch (e) {
+    client.off("close", onClientGoneDuringDial);
+    client.off("error", onClientGoneDuringDial);
     client.write(replyBuffer(0x05)); // connection refused
     client.end();
     throw e;
+  }
+
+  client.off("close", onClientGoneDuringDial);
+  client.off("error", onClientGoneDuringDial);
+  clearTimeout(setupDeadline);
+
+  // If the browser disconnected while we were dialing, abort immediately.
+  if (clientGone) {
+    upstreamSock.destroy();
+    return;
   }
 
   // 4. Tell the SOCKS5 client we're ready.

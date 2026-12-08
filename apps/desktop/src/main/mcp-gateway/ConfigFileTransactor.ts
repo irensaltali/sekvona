@@ -191,6 +191,18 @@ export async function resolveTargetPath(
     throw new ConfigFileError("a target path is required", "traversal-refused");
   }
   for (const part of relativeParts) assertSafeSegment(part);
+  // Check the workspace root still exists before building paths from it.
+  // A stale canonical path in the binding store references a workspace that
+  // may have been moved or deleted since the binding was created.
+  try {
+    await fs.access(workspace);
+  } catch {
+    throw new ConfigFileError(
+      `${workspace} no longer exists`,
+      "not-found",
+      "The workspace folder was moved or deleted. Remove it from this project.",
+    );
+  }
   const target = path.join(workspace, ...relativeParts);
   // Defensive containment re-check: the joined path must still be inside.
   const rel = path.relative(workspace, target);
@@ -299,6 +311,27 @@ export class ConfigFileTransactor {
    */
   async apply(targetPath: string, transform: ConfigTransform): Promise<ApplyResult> {
     return this.serialize(targetPath, async () => {
+      // Re-verify that no parent directory became a symlink since resolveTargetPath ran.
+      const dir = path.dirname(targetPath);
+      try {
+        const realDir = await fs.realpath(dir);
+        if (realDir !== dir) {
+          throw new ConfigFileError(
+            "a parent directory was replaced with a symlink after path validation",
+            "symlink-refused",
+            "Sekvona will not write through a symlink. Remove it and retry.",
+          );
+        }
+      } catch (err) {
+        if (err instanceof ConfigFileError) throw err;
+        // ENOENT: the directory doesn't exist yet — it will be created below.
+        // Any other error: fall through (the mkdir below will surface it).
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+          // Non-ENOENT realpath failure is unexpected but not a symlink — don't
+          // block the write; let mkdir surface the real filesystem error.
+        }
+      }
+
       const before = await this.read(targetPath);
       const next = await transform(before.content);
 
@@ -306,7 +339,6 @@ export class ConfigFileTransactor {
         return { targetPath, changed: false, fileHash: before.hash as string };
       }
 
-      const dir = path.dirname(targetPath);
       try {
         await fs.mkdir(dir, { recursive: true });
       } catch (err) {

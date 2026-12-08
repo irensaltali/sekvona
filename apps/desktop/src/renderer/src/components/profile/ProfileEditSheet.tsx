@@ -131,23 +131,45 @@ export function ProfileEditSheet({ profile, isRunning = false, onSaved }: Props)
 
   // JSON of the last-persisted form; edits that match it don't trigger a save.
   const savedRef = useRef<string>(JSON.stringify(toForm(profile)));
+  // JSON of the value most recently *submitted* (sent to IPC, not yet acked).
+  // This is what the flush-on-unmount uses to detect unsaved changes: comparing
+  // against the last *acknowledged* snapshot can miss a revert — if A is saved,
+  // B is in flight, and the user reverts to A and closes before B responds,
+  // both the debounce and close flush would skip A because A equals savedRef.
+  const submittedRef = useRef<string>(savedRef.current);
   // Always-current form + profile id for the flush-on-unmount cleanup.
   const latestRef = useRef<{ form: FormState; id: string }>({ form, id: profile.id });
   latestRef.current = { form, id: profile.id };
+  // Tracks the profile id that was open during the PREVIOUS render cycle, so the
+  // re-init effect can flush unsaved edits for it before switching to the new one.
+  const prevProfileIdRef = useRef<string>(profile.id);
   const timerRef = useRef<number | null>(null);
   const onSavedRef = useRef(onSaved);
   onSavedRef.current = onSaved;
 
-  // Re-initialize when a different profile is opened.
+  // Re-initialize when a different profile is opened. Flush any unsaved changes
+  // for the PREVIOUS profile first so a quick profile switch doesn't lose edits.
   useEffect(() => {
+    const prevId = prevProfileIdRef.current;
+    if (prevId !== profile.id) {
+      const { form: prevForm } = latestRef.current;
+      if (JSON.stringify(prevForm) !== savedRef.current && !validate(prevForm)) {
+        void window.multizen.profiles.update(prevId, toPatch(prevForm)).catch(() => {});
+      }
+    }
+    prevProfileIdRef.current = profile.id;
     const f = toForm(profile);
     setForm(f);
     savedRef.current = JSON.stringify(f);
+    submittedRef.current = savedRef.current;
     setStatus({ kind: "saved" });
     setSection("general");
   }, [profile]);
 
   async function persist(f: FormState): Promise<void> {
+    // Mark as submitted before the IPC call so the flush-on-unmount cleanup
+    // knows this value is already in flight (or landed).
+    submittedRef.current = JSON.stringify(f);
     setStatus({ kind: "saving" });
     try {
       await window.multizen.profiles.update(profile.id, toPatch(f));
@@ -178,12 +200,15 @@ export function ProfileEditSheet({ profile, isRunning = false, onSaved }: Props)
   }, [form]);
 
   // Flush a pending, valid change on unmount so closing never drops the last
-  // edit. Chain onSaved so the profile list re-reads AFTER the write lands —
-  // otherwise a close-within-debounce leaves the card showing the stale value.
+  // edit. Compare against submittedRef (last *submitted* value) rather than
+  // savedRef (last *acknowledged* value): if A is saved, B is in-flight, and
+  // the user reverts to A and closes before B responds, we must still flush A
+  // because savedRef still holds the initial snapshot.
   useEffect(() => {
     return () => {
       const { form: f, id } = latestRef.current;
-      if (JSON.stringify(f) !== savedRef.current && !validate(f)) {
+      const serialized = JSON.stringify(f);
+      if (serialized !== submittedRef.current && !validate(f)) {
         void window.multizen.profiles
           .update(id, toPatch(f))
           .then(() => onSavedRef.current?.())
@@ -368,7 +393,9 @@ export function ProfileEditSheet({ profile, isRunning = false, onSaved }: Props)
         )}
 
         {section === "sync" && (
-          <ProfileSyncSection profileId={profile.id} profileName={profile.name} />
+          // key ensures internal state resets when switching to a different profile
+          // rather than reusing stale data from the previous one.
+          <ProfileSyncSection key={profile.id} profileId={profile.id} profileName={profile.name} />
         )}
 
         {section === "fingerprint" && (

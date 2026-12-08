@@ -26,7 +26,7 @@
 import { randomUUID } from "node:crypto";
 import { promises as fsp } from "node:fs";
 import { existsSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve as resolvePath, sep as pathSep } from "node:path";
 import type { ExtensionConfig, Profile } from "@multizen/types";
 import type { ProfileManager } from "@multizen/profile-manager";
 import {
@@ -85,6 +85,8 @@ interface HeldLease {
   fencingToken: number;
   expiresAtMs: number;
   renewTimer: NodeJS.Timeout;
+  /** Fires when the lease deadline passes without a successful renewal. */
+  expireTimer: NodeJS.Timeout;
   /** True while a synced-owned Chromium is open under this lease. */
   browserOpen: boolean;
 }
@@ -923,15 +925,19 @@ export class SyncController {
 
   // ── Per-profile enable/disable + status ──────────────────────────────────
 
-  enable(profileId: string, enabled: boolean): ProfileSyncStatusView {
+  enable(profileId: string, enabled: boolean): Promise<ProfileSyncStatusView> {
     const profile = this.deps.profileManager.get(profileId);
     if (!profile) throw syncError(SyncErrorCode.InvalidInput, "profile not found", { profileId });
     // Enabling per-profile sync couples the profile to cloud coordination, so
     // it requires the master switch to be on. Disabling stays available so a
     // user can always decouple a profile even while Cloud Sync is globally off.
     if (enabled) this.requireGlobalEnabled();
-    this.deps.profileManager.upsertSyncState({ profileId, syncEnabled: enabled });
-    return this.status(profileId);
+    // Route through the profile queue so this never races a concurrent launch or
+    // in-progress backup that started without a lease.
+    return this.withProfile(profileId, async () => {
+      this.deps.profileManager.upsertSyncState({ profileId, syncEnabled: enabled });
+      return this.status(profileId);
+    });
   }
 
   status(profileId: string): ProfileSyncStatusView {
@@ -1128,7 +1134,9 @@ export class SyncController {
   }
 
   private async releaseInternal(profileId: string): Promise<ProfileSyncStatusView> {
-    // Refuse if Chromium still running under this lease.
+    // releaseInternal always runs inside withProfile's serialized queue, so any
+    // prior job (e.g. a browser close) has already settled before we get here.
+    // Awaiting profileJobs here would deadlock — we ARE the current job.
     if (this.deps.driver.isRunning(profileId)) {
       throw syncError(
         SyncErrorCode.BrowserStillRunning,
@@ -1159,12 +1167,17 @@ export class SyncController {
       void this.renewLease(profileId);
     }, renewMs);
     if (typeof timer.unref === "function") timer.unref();
+    // Hard deadline: if renewal hasn't succeeded by expiry, treat the lease as lost.
+    const expireDelay = Math.max(0, lease.expiresAtMs - Date.now());
+    const expireTimer = setTimeout(() => void this.onLeaseLost(profileId), expireDelay);
+    if (typeof expireTimer.unref === "function") expireTimer.unref();
     this.leases.set(profileId, {
       profileId,
       leaseId: lease.leaseId,
       fencingToken: lease.fencingToken,
       expiresAtMs: lease.expiresAtMs,
       renewTimer: timer,
+      expireTimer,
       browserOpen: false,
     });
   }
@@ -1173,6 +1186,7 @@ export class SyncController {
     const held = this.leases.get(profileId);
     if (!held) return;
     clearInterval(held.renewTimer);
+    clearTimeout(held.expireTimer);
     this.leases.delete(profileId);
   }
 
@@ -1192,6 +1206,11 @@ export class SyncController {
       if (this.leases.get(profileId) !== held || held.fencingToken !== token) return;
       held.expiresAtMs = result.lease.leaseExpiresAt;
       held.fencingToken = result.lease.fencingToken;
+      // Reschedule the hard expiry deadline based on the renewed expiry time.
+      clearTimeout(held.expireTimer);
+      const expireDelay = Math.max(0, held.expiresAtMs - Date.now());
+      held.expireTimer = setTimeout(() => void this.onLeaseLost(profileId), expireDelay);
+      if (typeof held.expireTimer.unref === "function") held.expireTimer.unref();
     } catch (err) {
       // Lease renewal lost: conservatively close any owned synced browser and
       // invalidate the lease so a stale owner can't publish.
@@ -1207,9 +1226,20 @@ export class SyncController {
     const held = this.leases.get(profileId);
     if (!held) return;
     this.dropLease(profileId);
-    if (this.deps.driver.isRunning(profileId)) {
-      await this.deps.driver.close(profileId).catch(() => {});
-    }
+    // Mark the profile as closing synchronously so a queued launch sees it
+    // and waits rather than racing the in-progress teardown.
+    const closePromise = this.deps.driver.isRunning(profileId)
+      ? this.deps.driver.close(profileId).catch(() => {})
+      : Promise.resolve();
+    // Record the pending close so withProfile serialises against it.
+    const existing = this.profileJobs.get(profileId) ?? Promise.resolve();
+    const job = existing.then(() => closePromise);
+    this.profileJobs.set(profileId, job);
+    const finish = () => {
+      if (this.profileJobs.get(profileId) === job) this.profileJobs.delete(profileId);
+    };
+    void job.then(finish, finish);
+    await closePromise;
     const secrets = await this.secretValuesForRedaction();
     this.emit({
       profileId,
@@ -1359,6 +1389,13 @@ export class SyncController {
         },
       );
       if (decision.action === "blocked") throw decision.error;
+
+      // Verify the lease we used for the snapshot is still the current, unexpired
+      // held lease before committing — a renewal failure or suspend can drop it
+      // locally while the remote deadline hasn't passed yet.
+      if (this.leases.get(profileId) !== held || held.expiresAtMs <= Date.now()) {
+        throw syncError(SyncErrorCode.LeaseExpired, "Lease lost during snapshot — aborting publish", { profileId });
+      }
 
       this.emit({ profileId, phase: "publishing", message: "Publishing revision…" });
       const published = await coordinator.publish(profileId, {
@@ -1595,6 +1632,13 @@ export class SyncController {
       const manifest = await this.readManifestFrom(stagingDir);
       this.validateRestoredManifest(manifest, profileId);
 
+      // Verify lease is still held and unexpired before swapping — a renewal
+      // failure during the download must not install stale data.
+      const heldNow = this.leases.get(profileId);
+      if (heldNow !== this.requireOwnedLease(profileId) || heldNow.expiresAtMs <= Date.now()) {
+        throw syncError(SyncErrorCode.LeaseExpired, "Lease lost during restore — aborting swap", { profileId });
+      }
+
       // Swap staging into the live dir; the previous live dir is retained at
       // backupDir. From here the backup is our rollback anchor and is NOT
       // deleted until BOTH the swap and the local DB update succeed.
@@ -1619,11 +1663,18 @@ export class SyncController {
       if (backupDir) await fsp.rm(backupDir, { recursive: true, force: true }).catch(() => {});
       backupDir = null;
 
-      this.deps.profileManager.updateSyncOperation(op.id, {
-        status: "succeeded",
-        snapshotId: remote.latestSnapshotId,
-      });
-      this.emit({ profileId, phase: "done", message: `Restored revision ${remote.revision}` });
+      // Post-commit bookkeeping: journal + progress event. These run outside the
+      // rollback scope — the restore is already durable, so a failure here must
+      // not trigger rollback or delete the conflict copy.
+      try {
+        this.deps.profileManager.updateSyncOperation(op.id, {
+          status: "succeeded",
+          snapshotId: remote.latestSnapshotId,
+        });
+        this.emit({ profileId, phase: "done", message: `Restored revision ${remote.revision}` });
+      } catch {
+        /* post-commit journaling failure — restore is durable, swallowing */
+      }
       return this.status(profileId);
     } catch (err) {
       // ── Full rollback: leave on-disk data and the DB/profile set unchanged.
@@ -1650,8 +1701,10 @@ export class SyncController {
           });
         }
       }
-      // 2) Delete any conflict copy we created so the whole op rolls back.
-      if (conflictId) {
+      // 2) Delete the conflict copy only if the restore was not yet committed
+      //    (backupDir still set means we haven't reached the durable point).
+      //    After commit, keep the conflict copy — it may be the user's only copy.
+      if (conflictId && backupDir !== null) {
         try {
           this.deps.profileManager.delete(conflictId);
         } catch {
@@ -1725,19 +1778,6 @@ export class SyncController {
     }
 
     const coordinator = await this.coordinator();
-    const remoteState = await coordinator.getState(profileId);
-    const remote =
-      remoteState.kind === "not-found"
-        ? { revision: NO_REVISION, latestSnapshotId: null as string | null }
-        : {
-            revision: remoteState.state.currentRevision,
-            latestSnapshotId: remoteState.state.latestSnapshotId,
-          };
-    if (remote.revision === NO_REVISION || !remote.latestSnapshotId) {
-      throw syncError(SyncErrorCode.RevisionNotFound, "no remote snapshot for that id", {
-        profileId,
-      });
-    }
 
     const secrets = await this.secretValuesForRedaction();
     const dataDir = join(this.deps.profilesRoot, profileId);
@@ -1753,10 +1793,10 @@ export class SyncController {
       );
     }
 
-    // Acquire the coordination lease BEFORE any download/restore so this device
-    // is the single writer for the whole pairing. Install auto-renewal so a long
-    // restore can't outlive the lease. acquire() fails closed against an active
-    // peer lease (never steals it).
+    // Acquire the coordination lease BEFORE reading the remote state so this
+    // device is the single writer during the whole pairing. A peer can publish
+    // and release between a pre-acquire getState and the acquire, causing the
+    // restore to install and record an obsolete snapshot.
     this.emit({ profileId, phase: "acquiring", message: "Acquiring lease…" });
     const acquired = await coordinator.acquire(profileId, this.newOperationId());
     this.installLease(profileId, {
@@ -1765,6 +1805,24 @@ export class SyncController {
       expiresAtMs: acquired.lease.leaseExpiresAt,
       renewalMs: acquired.lease.recommendedRenewalMs,
     });
+    // Capture the lease object so we can verify it is still held before install.
+    const acquiredLeaseRef = this.leases.get(profileId)!;
+
+    // Read authoritative remote state under the acquired lease. We call
+    // getState() separately — not acquired.state — because the coordinator
+    // returns the per-profile remote state via getState(profileId), while
+    // acquired.state may reflect a different profile's shared state in
+    // implementations that use a single backing object (e.g. tests).
+    const remoteStateResult = await coordinator.getState(profileId);
+    const remote = {
+      revision: remoteStateResult.kind === "state" ? remoteStateResult.state.currentRevision : NO_REVISION,
+      latestSnapshotId: remoteStateResult.kind === "state" ? (remoteStateResult.state.latestSnapshotId ?? null) : null,
+    };
+    if (remote.revision === NO_REVISION || !remote.latestSnapshotId) {
+      throw syncError(SyncErrorCode.RevisionNotFound, "no remote snapshot for that id", {
+        profileId,
+      });
+    }
 
     // Rollback bookkeeping.
     let installed = false; // staging renamed into final dataDir
@@ -1781,6 +1839,12 @@ export class SyncController {
       // carries. Reject malformed/mismatched manifests before final install.
       const manifest = await this.readManifestFrom(stagingDir);
       this.validateRestoredManifest(manifest, profileId);
+
+      // Verify the exact lease we acquired is still held and unexpired before
+      // installing — a long download can outlive the lease lifetime.
+      if (this.leases.get(profileId) !== acquiredLeaseRef || acquiredLeaseRef.expiresAtMs <= Date.now()) {
+        throw syncError(SyncErrorCode.LeaseExpired, "Lease lost during restore — aborting install", { profileId });
+      }
 
       // Move staging into the final data dir (fresh install; guarded above so
       // no live dir exists — we never rm the final dir).
@@ -1867,6 +1931,12 @@ export class SyncController {
         // we installed so the whole pairing rolls back atomically.
         await fsp.rm(dataDir, { recursive: true, force: true }).catch(() => {});
       }
+      // Remove the profile row if it was inserted but subsequent DB writes failed.
+      if (op === null && installed) {
+        // insertImported succeeded but upsertSyncState/recordSyncOperation threw —
+        // remove the orphaned row so future bootstrap can retry a clean import.
+        try { this.deps.profileManager.delete(profileId); } catch { /* best-effort */ }
+      }
       // Best-effort release + drop the acquired lease.
       await this.releaseAndDropLease(profileId).catch(() => {});
       // Journal the failure only if a profile row exists (op set means it did).
@@ -1940,12 +2010,15 @@ export class SyncController {
   // ── Kopia + manifest helpers ─────────────────────────────────────────────
 
   private async makeKopiaFor(
-    _profileId: string,
+    profileId: string,
     purpose: "backing up" | "restoring",
   ): Promise<KopiaAdapter> {
     const c = this.cfg();
     const secrets = await this.loadKopiaSecrets(purpose);
-    const configFile = c.kopiaConfigPath.trim() || this.deps.kopiaConfigDefault;
+    // Allocate an isolated config file per profile so concurrent jobs for
+    // different profiles don't rewrite the shared file mid-connect/snapshot.
+    const baseConfig = c.kopiaConfigPath.trim() || this.deps.kopiaConfigDefault;
+    const configFile = baseConfig.replace(/\.config$/, `-${profileId}.config`);
     if (this.deps.makeKopia) return this.deps.makeKopia(secrets, configFile);
     const bin = resolveKopiaBinary({
       overridePath: c.kopiaBinPath,
@@ -2030,7 +2103,24 @@ export class SyncController {
       const present =
         e.scope === "profile"
           ? true // its files came back inside the restored data directory
-          : existsSync(storeEntryDir(storeRoot, e.id, e.version));
+          : (() => {
+              // Apply the same ID/version allowlist as writeManifest to prevent
+              // remote-supplied values from escaping the extension store via path traversal.
+              if (
+                !/^[a-p]{32}$/.test(e.id) ||
+                !/^[0-9A-Za-z._-]*$/.test(e.version) ||
+                e.version === "." ||
+                e.version === ".."
+              ) {
+                return false;
+              }
+              const entryDir = storeEntryDir(storeRoot, e.id, e.version);
+              // Enforce containment: resolved path must stay inside the store root.
+              if (!resolvePath(entryDir).startsWith(resolvePath(storeRoot) + pathSep)) {
+                return false;
+              }
+              return existsSync(entryDir);
+            })();
       if (!present) missing.push(e.name.length > 0 ? e.name : e.id);
 
       extensions.push({
@@ -2716,18 +2806,24 @@ export class SyncController {
     const coordinator = await this.coordinator();
     // Revive resets to a fresh generation + revision line so a prior tombstone
     // does not fail-close acquire/publish. Idempotent; a no-op on a live profile.
-    await coordinator.reviveProfile(profileId, this.newOperationId());
-    // Mark dirty + enabled so it uploads as a fresh baseline (never published).
-    this.deps.profileManager.upsertSyncState({
-      profileId,
-      syncEnabled: true,
-      dirty: true,
-      localRevision: 0,
-      baseRevision: 0,
-      remoteRevision: 0,
-      latestSnapshotId: null,
-      lastSyncedAt: null,
-    });
+    const reviveResult = await coordinator.reviveProfile(profileId, this.newOperationId());
+    if (reviveResult.revived) {
+      // Fresh generation: treat as never-published — always upload a baseline.
+      this.deps.profileManager.upsertSyncState({
+        profileId,
+        syncEnabled: true,
+        dirty: true,
+        localRevision: 0,
+        baseRevision: 0,
+        remoteRevision: 0,
+        latestSnapshotId: null,
+        lastSyncedAt: null,
+      });
+    } else {
+      // Profile was already live — preserve the existing revision so we don't
+      // create a false divergence and block launch.
+      this.deps.profileManager.upsertSyncState({ profileId, syncEnabled: true, dirty: true });
+    }
     this.emit({ profileId, phase: "done", message: "Sync re-enabled — preparing a fresh backup" });
     void this.autoBootstrap().catch(() => undefined);
     return this.status(profileId);
@@ -2854,6 +2950,7 @@ export class SyncController {
     if (pending.length > 0) await Promise.allSettled(pending);
     for (const held of this.leases.values()) {
       clearInterval(held.renewTimer);
+      clearTimeout(held.expireTimer);
     }
     this.leases.clear();
   }

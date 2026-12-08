@@ -174,7 +174,7 @@ test("publish: requires expectedRevision, bumps revision exactly once, renews ex
   assert.equal(pub.state.leaseExpiresAt, store.now() + TTL, "publish renews expiry");
   assert.equal(pub.historyWarning, undefined);
   // history record written
-  const revKeys = store.keys().filter((k) => k.startsWith("control/revisions/"));
+  const revKeys = store.keys().filter((k) => k.includes("/revisions/"));
   assert.equal(revKeys.length, 1);
 });
 
@@ -220,7 +220,7 @@ test("publish: history write failure returns warning but state CAS succeeds", as
   // Fail the immutable history put (revisions/*), but not the state CAS.
   store.injectFault({
     op: "put",
-    keyMatch: (k) => k.startsWith("control/revisions/"),
+    keyMatch: (k) => k.includes("/revisions/"),
     kind: StoreErrorKind.Unreachable,
   });
   const pub = await a.publish("p1", {

@@ -69,6 +69,7 @@ export interface GatewayHttpDeps {
 
 interface BrowserSession {
   readonly transport: StreamableHTTPServerTransport;
+  readonly projectId: string;
 }
 
 export class GatewayHttpRouter {
@@ -110,7 +111,9 @@ export class GatewayHttpRouter {
     try {
       policy = await this.deps.authPolicyFor(route.project);
     } catch {
-      policy = { authRequired: false };
+      // Fail closed: a vault/policy resolution error must not turn auth off.
+      this.deny(res, 503, "service-unavailable", "auth policy could not be resolved");
+      return true;
     }
     const gated = new Router(() => policy ?? { authRequired: false }, {
       allowedHosts: this.deps.allowedHosts,
@@ -161,6 +164,10 @@ export class GatewayHttpRouter {
       const body = await this.readBody(req, res);
       if (body === undefined) return; // response already written (413/400)
       let existing = sid ? this.browserSessions.get(sid) : undefined;
+      if (existing && existing.projectId !== projectId) {
+        this.deny(res, 403, "forbidden", "session belongs to a different project");
+        return;
+      }
       if (!existing) {
         // A fresh session needs its own SDK Server: one Server cannot attach
         // to two transports, including a reconnect after an earlier session.
@@ -171,7 +178,7 @@ export class GatewayHttpRouter {
           enableDnsRebindingProtection: true,
           allowedHosts: [...this.deps.allowedHosts],
           onsessioninitialized: (newId: string) => {
-            this.browserSessions.set(newId, { transport });
+            this.browserSessions.set(newId, { transport, projectId });
           },
         });
         transport.onclose = () => {
@@ -185,7 +192,7 @@ export class GatewayHttpRouter {
           await bound.closeSessionServer(sessionServer);
           throw error;
         }
-        existing = { transport };
+        existing = { transport, projectId };
       }
       await existing.transport.handleRequest(req, res, body);
       return;
@@ -195,6 +202,10 @@ export class GatewayHttpRouter {
       const existing = sid ? this.browserSessions.get(sid) : undefined;
       if (!existing) {
         this.deny(res, 404, "not-found", "unknown or terminated session");
+        return;
+      }
+      if (existing.projectId !== projectId) {
+        this.deny(res, 403, "forbidden", "session belongs to a different project");
         return;
       }
       await existing.transport.handleRequest(req, res);
@@ -257,6 +268,12 @@ export class GatewayHttpRouter {
         this.deny(res, decision.status, "not-found", decision.message ?? "rejected");
         return;
       }
+      const resolvedSid = decision.sessionId!;
+      const target = this.proxyTargets.get(resolvedSid);
+      if (target && (target.project !== projectId || target.server !== serverId)) {
+        this.deny(res, 403, "forbidden", "session belongs to a different project/server");
+        return;
+      }
       // Open an SSE stream that flushes relayed server->client messages.
       res.writeHead(200, {
         "content-type": "text/event-stream",
@@ -264,11 +281,25 @@ export class GatewayHttpRouter {
         connection: "keep-alive",
         ...(decision.sessionId ? { [SESSION_ID_HEADER]: decision.sessionId } : {}),
       });
-      const stream = this.streams.get(decision.sessionId!);
-      if (stream) stream.res = res;
-      req.on("close", () => {
-        if (decision.sessionId) this.proxySessions.closeStream(decision.sessionId);
-      });
+      res.flushHeaders();
+      const stream = this.streams.get(resolvedSid);
+      if (stream) {
+        // Drain any queued messages into the new SSE response.
+        stream.res = res;
+        for (const m of stream.queue) {
+          res.write(`event: message\ndata: ${JSON.stringify(m)}\n\n`);
+        }
+        stream.queue = [];
+      }
+      const cleanup = (): void => {
+        if (resolvedSid) {
+          const s = this.streams.get(resolvedSid);
+          if (s && s.res === res) s.res = null;
+          this.proxySessions.closeStream(resolvedSid);
+        }
+      };
+      res.on("close", cleanup);
+      req.on("close", cleanup);
       return;
     }
 
@@ -282,6 +313,11 @@ export class GatewayHttpRouter {
       return;
     }
     if (decision.sessionId) {
+      const target = this.proxyTargets.get(decision.sessionId);
+      if (target && (target.project !== projectId || target.server !== serverId)) {
+        this.deny(res, 403, "forbidden", "session belongs to a different project/server");
+        return;
+      }
       await this.deps.runtime.closeSession(decision.sessionId);
       this.proxyTargets.delete(decision.sessionId);
       this.streams.delete(decision.sessionId);
@@ -295,7 +331,7 @@ export class GatewayHttpRouter {
     {
       res: ServerResponse | null;
       queue: JsonRpcMessage[];
-      responder: ((m: JsonRpcMessage) => void) | null;
+      responders: Map<string | number, (m: JsonRpcMessage) => void>;
     }
   >();
 
@@ -311,17 +347,21 @@ export class GatewayHttpRouter {
     // Ensure a relay session exists for this downstream session id.
     let relay = this.deps.runtime.session(sessionId);
     if (!relay) {
-      const state = this.streams.get(sessionId) ?? { res: null, queue: [], responder: null };
+    const state = this.streams.get(sessionId) ?? { res: null, queue: [] as JsonRpcMessage[], responders: new Map<string | number, (m: JsonRpcMessage) => void>() };
       this.streams.set(sessionId, state);
       const sink: ClientSink = {
         deliver: (m: JsonRpcMessage): void => {
-          // If a request is awaiting its response, resolve it; else push to the
-          // SSE stream (or queue until a GET stream opens).
-          if (state.responder) {
-            const r = state.responder;
-            state.responder = null;
-            r(m);
-            return;
+          // If a request is awaiting its response by ID, resolve it; else push
+          // to the SSE stream (or queue until a GET stream opens).
+          const msgId = (m as unknown as Record<string, unknown>).id;
+          if (msgId !== undefined && msgId !== null) {
+            const key = msgId as string | number;
+            const resolve = state.responders.get(key);
+            if (resolve) {
+              state.responders.delete(key);
+              resolve(m);
+              return;
+            }
           }
           if (state.res) {
             state.res.write(`event: message\ndata: ${JSON.stringify(m)}\n\n`);
@@ -333,7 +373,14 @@ export class GatewayHttpRouter {
       relay = this.deps.runtime.openSession(projectId, serverId, sessionId, sink);
     }
 
+    // Validate all messages before allocating state or dispatching.
     const messages = Array.isArray(body) ? body : [body];
+    for (const m of messages) {
+      if (typeof m !== "object" || m === null || Array.isArray(m)) {
+        this.deny(res, 400, "bad-request", "invalid JSON-RPC message in batch");
+        return;
+      }
+    }
     const isRequestMsg = (m: unknown): boolean =>
       typeof m === "object" && m !== null && "id" in (m as object) && "method" in (m as object);
     const hasRequest = messages.some(isRequestMsg);
@@ -345,14 +392,48 @@ export class GatewayHttpRouter {
       return;
     }
 
-    // Single request/response JSON reply (enableJsonResponse-style). Await the
-    // matching response through the sink responder.
+    // Single request/response JSON reply: await the matching response by ID.
     const state = this.streams.get(sessionId)!;
-    const responsePromise = new Promise<JsonRpcMessage>((resolve) => {
-      state.responder = resolve;
+    const requestIds = messages
+      .filter(isRequestMsg)
+      .map((m) => (m as Record<string, unknown>).id as string | number);
+
+    const REPLY_TIMEOUT_MS = 30_000;
+    const responsePromise = new Promise<JsonRpcMessage>((resolve, reject) => {
+      let settled = false;
+      const settle = (m: JsonRpcMessage): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        for (const id of requestIds) state.responders.delete(id);
+        resolve(m);
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        for (const id of requestIds) state.responders.delete(id);
+        reject(new Error("upstream reply timeout"));
+      }, REPLY_TIMEOUT_MS);
+      // Cancel on response close.
+      res.on("close", () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        for (const id of requestIds) state.responders.delete(id);
+        reject(new Error("client disconnected before reply"));
+      });
+      for (const id of requestIds) {
+        state.responders.set(id, settle);
+      }
     });
     for (const m of messages) await relay.fromClient(m as JsonRpcMessage);
-    const response = await responsePromise;
+    let response: JsonRpcMessage;
+    try {
+      response = await responsePromise;
+    } catch {
+      if (!res.headersSent) this.deny(res, 504, "timeout", "upstream did not reply in time");
+      return;
+    }
     res
       .writeHead(200, { "content-type": "application/json", ...extraHeaders })
       .end(JSON.stringify(response));

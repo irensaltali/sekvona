@@ -32,41 +32,39 @@ exports.default = async function afterPack(context) {
   const appBundle = join(appOutDir, `${appName}.app`);
   const resourcesDir = join(appBundle, "Contents", "Resources", "kopia");
   const kopiaBin = join(resourcesDir, "kopia");
-  if (!existsSync(kopiaBin)) {
-    // No embedded binary in this build (e.g. prepare-kopia was skipped).
-    // Leave a breadcrumb but don't fail the build — Cloud Sync simply falls
-    // back to a PATH lookup at runtime.
-    process.stdout.write(
-      `[afterPack] no embedded kopia at ${kopiaBin} — skipping codesign (sync will use PATH).\n`,
-    );
-    return;
-  }
-
   // Prefer the identity electron-builder is configured with; default to ad-hoc.
   const macConfig = packager.platformSpecificBuildOptions || {};
   const identity =
     process.env.CSC_NAME ||
     (typeof macConfig.identity === "string" && macConfig.identity.length ? macConfig.identity : "-");
 
-  const args = [
-    "--force",
-    "--sign",
-    identity,
-    identity === "-" ? "--timestamp=none" : "--timestamp",
-    "--options",
-    "runtime",
-    kopiaBin,
-  ];
-  // Ad-hoc signatures ("-") can't use the hardened runtime option; drop it.
-  if (identity === "-") {
-    args.splice(args.indexOf("--options"), 2);
-  }
-
   try {
-    await execFileAsync("codesign", args, { timeout: 60_000 });
-    process.stdout.write(
-      `[afterPack] codesigned embedded kopia with identity ${identity === "-" ? "ad-hoc" : identity}.\n`,
-    );
+    // Sign embedded kopia only when the binary is present. The app-level
+    // ad-hoc seal below runs regardless so the bundle signature is never
+    // skipped on account of a missing kopia binary.
+    if (existsSync(kopiaBin)) {
+      const args = [
+        "--force",
+        "--sign",
+        identity,
+        identity === "-" ? "--timestamp=none" : "--timestamp",
+        "--options",
+        "runtime",
+        kopiaBin,
+      ];
+      // Ad-hoc signatures ("-") can't use the hardened runtime option; drop it.
+      if (identity === "-") {
+        args.splice(args.indexOf("--options"), 2);
+      }
+      await execFileAsync("codesign", args, { timeout: 60_000 });
+      process.stdout.write(
+        `[afterPack] codesigned embedded kopia with identity ${identity === "-" ? "ad-hoc" : identity}.\n`,
+      );
+    } else {
+      process.stdout.write(
+        `[afterPack] no embedded kopia at ${kopiaBin} — skipping kopia codesign (sync will use PATH).\n`,
+      );
+    }
 
     // electron-builder 25 does not resolve `identity: "-"` as an installed
     // signing identity and therefore skips its own app-level signing step. In

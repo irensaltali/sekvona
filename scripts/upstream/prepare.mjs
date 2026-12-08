@@ -20,7 +20,11 @@ export function prepare({ repo = process.cwd(), target = 'upstream/master', dest
   // Never silently accept upstream edits to fork-owned functionality, even if Git
   // can merge them cleanly. Shared-file edits still require full regression tests.
   const policy = JSON.parse(readFileSync(resolve(repo, 'branding/upstream-policy.json'), 'utf8'));
-  const changed = work('diff', '--name-only', base).split('\n');
+  // Disable rename detection so both source and destination of a renamed
+  // protected file are checked; NUL-delimited output avoids parsing issues
+  // with quoted filenames or paths containing special characters.
+  const changedRaw = work('diff', '--name-only', '--no-renames', '-z', base);
+  const changed = changedRaw.split('\0').filter(Boolean);
   const protectedChanges = changed.filter(path => policy.protected.some(prefix => path === prefix || path.startsWith(`${prefix}/`)));
   if (protectedChanges.length) throw new Error(`Manual review required in ${destination}; fork-owned files changed:\n${protectedChanges.join('\n')}`);
   return { status: 'prepared', branch: name, directory: destination, base, upstream: sha };

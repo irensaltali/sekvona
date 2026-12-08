@@ -392,7 +392,10 @@ export class ProjectSyncCoordinator {
     // demand the tombstone's own revision, and the tie would keep going to the
     // tombstone — making resurrection impossible.
     const tombstone = await this.readTombstone(projectId);
-    const tombstoneRevision = tombstone?.revision ?? 0;
+    // Guard: only trust the tombstone revision if its project field is correct.
+    // A structurally valid but misrouted tombstone must not gate our revision.
+    const tombstoneRevision =
+      tombstone !== null && tombstone.project === projectId ? tombstone.revision : 0;
     if (!allowRecreation && tombstone && tombstone.revision >= (current?.record.envelope.revision ?? 0)) {
       return this.buildConflict(projectId, config, envelope, revision, tombstone);
     }
@@ -420,6 +423,11 @@ export class ProjectSyncCoordinator {
       return { kind: "published", projectId, revision, envelope };
     }
 
+    // Guard: only trust the head revision if the envelope describes this project.
+    // A misrouted or forged head with a different project id must not set our baseline.
+    if (current.record.envelope.project !== projectId) {
+      return this.buildConflict(projectId, config, envelope, revision);
+    }
     const remoteRevision = Math.max(current.record.envelope.revision, tombstoneRevision);
     if (revision <= remoteRevision) {
       // Remote already at/ahead of our revision: do not overwrite. Keep both.
@@ -441,6 +449,17 @@ export class ProjectSyncCoordinator {
         return this.buildConflict(projectId, config, envelope, revision, fresh?.record.envelope);
       }
       throw err;
+    }
+    // After a successful CAS, re-check the tombstone under the new head. A
+    // concurrent deletion at the same revision wins (restore will select it),
+    // so return a conflict instead of incorrectly claiming "published".
+    const freshTombstone = await this.readTombstone(projectId);
+    if (
+      freshTombstone !== null &&
+      freshTombstone.project === projectId &&
+      freshTombstone.revision >= revision
+    ) {
+      return this.buildConflict(projectId, config, envelope, revision, freshTombstone);
     }
     await this.writeHistory(projectId, revision, body);
     // Housekeeping after the head is safely advanced, never before: a prune that
@@ -867,9 +886,44 @@ export class ProjectSyncCoordinator {
     id: ProjectId,
     registry: TrustRegistry,
     lastAppliedRevision?: number,
-  ): Promise<AppliedProject | QuarantinedProject | null> {
+  ): Promise<AppliedProject | QuarantinedProject | DeletedProject | null> {
     verifyTrustRegistry(registry);
-    const head = await this.readHeadResilient(id);
+    const [head, tombstone] = await Promise.all([
+      this.readHeadResilient(id),
+      this.readTombstone(id),
+    ]);
+    // Use the authenticated revision for the tombstone comparison so an
+    // unverified revision number in the head cannot suppress a valid deletion.
+    const headRevision = (() => {
+      if (head?.kind !== "ok") return 0;
+      const v = this.verifyRecord(id, head.record, registry);
+      return "revision" in v ? v.revision : 0;
+    })();
+    if (tombstone !== null && tombstone.revision >= headRevision) {
+      // Tombstone wins. Verify it before surfacing the deletion so an
+      // unauthenticated or replayed marker cannot remove a project.
+      try {
+        const verified = verifyTombstone(tombstone, registry, {
+          ...(lastAppliedRevision !== undefined ? { lastAppliedRevision } : {}),
+        });
+        return {
+          projectId: verified.project,
+          revision: verified.revision,
+          signer: verified.signer,
+          deletedAt: verified.deletedAt,
+        };
+      } catch (err) {
+        if (err instanceof VerificationError) {
+          if (err.code === "rollback") return null; // already processed this deletion
+          return {
+            projectId: id,
+            reason: `deletion refused: ${err.message}`,
+            code: err.code as QuarantinedProject["code"],
+          };
+        }
+        throw err;
+      }
+    }
     if (head === null) return null;
     if (head.kind === "malformed") {
       return { projectId: id, reason: head.reason, code: "malformed" };
@@ -982,11 +1036,18 @@ export class ProjectSyncCoordinator {
       try {
         const tombstone = await this.readTombstone(projectId);
         const head = await this.readHeadResilient(projectId);
-        const headRevision = head?.kind === "ok" ? head.record.envelope.revision : 0;
+        // Use the cryptographically verified head revision for the tombstone
+        // comparison. Using the raw envelope revision without verification lets
+        // an unverified/forged head revision suppress a legitimate deletion.
+        const verifiedHeadRevision = (() => {
+          if (head?.kind !== "ok") return 0;
+          const result = this.verifyRecord(projectId, head.record, registry);
+          return "revision" in result ? result.revision : 0;
+        })();
 
         // Newest record wins. A deletion at or above the head revision means the
         // project is gone; a later re-publish resurrects it.
-        if (tombstone !== null && tombstone.revision >= headRevision) {
+        if (tombstone !== null && tombstone.revision >= verifiedHeadRevision) {
           try {
             // A local draft may intentionally recreate a previously deleted project.
             // Return that exact deletion to the caller while still rejecting older records.

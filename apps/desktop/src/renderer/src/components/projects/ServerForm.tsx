@@ -328,7 +328,7 @@ export function ServerForm({
               type="button"
               role="radio"
               aria-checked={draft.transport === value}
-              onClick={() => patch({ transport: value })}
+              onClick={() => patch({ transport: value, refs: [] })}
               className={cn(
                 "text-[12px] transition-colors",
                 draft.transport === value

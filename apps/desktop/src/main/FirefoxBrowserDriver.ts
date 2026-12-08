@@ -107,6 +107,9 @@ function minimalChildEnv(): Record<string, string> {
 
 export class FirefoxBrowserDriver extends EventEmitter implements BrowserDriver {
   private readonly running = new Map<ProfileId, RunningFirefox>();
+  // Per-profile in-flight launch promise: deduplicates concurrent launch calls
+  // so only one launch path runs at a time per profile.
+  private readonly launching = new Map<ProfileId, Promise<LaunchedProfile>>();
   private readonly profileManager: ProfileManager;
   private readonly browserDataDir: (profile: Profile) => string;
   private readonly buildFingerprintConfig?: (profile: Profile) => Record<string, unknown>;
@@ -130,6 +133,21 @@ export class FirefoxBrowserDriver extends EventEmitter implements BrowserDriver 
   }
 
   async launch(profileId: ProfileId): Promise<LaunchedProfile> {
+    const existing = this.running.get(profileId);
+    if (existing) {
+      return { id: profileId, cdpEndpoint: "", pid: existing.pid, startedAt: existing.startedAt };
+    }
+    // Deduplicate concurrent launches for the same profile.
+    const inflight = this.launching.get(profileId);
+    if (inflight) return inflight;
+    const promise = this._doLaunch(profileId).finally(() => {
+      this.launching.delete(profileId);
+    });
+    this.launching.set(profileId, promise);
+    return promise;
+  }
+
+  private async _doLaunch(profileId: ProfileId): Promise<LaunchedProfile> {
     const existing = this.running.get(profileId);
     if (existing) {
       return { id: profileId, cdpEndpoint: "", pid: existing.pid, startedAt: existing.startedAt };
@@ -278,9 +296,16 @@ export class FirefoxBrowserDriver extends EventEmitter implements BrowserDriver 
     const r = this.running.get(profileId);
     if (!r) return;
     r.closingByRequest = true;
-    // The "close" handler clears the map entry, stops the bridge, and emits the
-    // running-changed "closed" event.
-    await r.context.close().catch(() => {});
+    try {
+      await r.context.close();
+    } catch {
+      // context.close() rejected without firing the 'close' event (e.g. a
+      // browser crash during teardown). Clean up local state so the router
+      // doesn't hold a stale binding and doesn't bypass the watcher.
+      if (r.windowWatcher) clearInterval(r.windowWatcher);
+      this.running.delete(profileId);
+      this.emit("running-changed", { kind: "closed", profileId, reason: "user-close" });
+    }
   }
 
   isRunning(profileId: ProfileId): boolean {

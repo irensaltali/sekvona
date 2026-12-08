@@ -187,11 +187,26 @@ export async function importProfile(
   }
 
   let cursor = 0;
+  if (cursor + 4 > plaintext.length) {
+    throw new Error("Archive is truncated (manifest length prefix missing)");
+  }
   const manifestLen = plaintext.readUInt32BE(cursor);
   cursor += 4;
-  const manifest = JSON.parse(
+  if (cursor + manifestLen > plaintext.length) {
+    throw new Error("Archive is truncated (manifest body missing)");
+  }
+  const manifestRaw = JSON.parse(
     plaintext.subarray(cursor, cursor + manifestLen).toString("utf8"),
-  ) as ArchiveManifest;
+  ) as unknown;
+  if (
+    !manifestRaw ||
+    typeof manifestRaw !== "object" ||
+    (manifestRaw as Record<string, unknown>).magic !== MAGIC ||
+    (manifestRaw as Record<string, unknown>).version !== version
+  ) {
+    throw new Error("Archive manifest is invalid or corrupted");
+  }
+  const manifest = manifestRaw as ArchiveManifest;
   cursor += manifestLen;
 
   // Preserve the original id when free (faithful move to another machine); mint
@@ -202,17 +217,35 @@ export async function importProfile(
   const original = manifest.profile.id;
   const idUsable = isSafeIdSegment(original) && !opts.idTaken?.(original);
   const targetId = idUsable ? original : randomUUID();
-  const restored: Profile = {
+
+  await mkdir(destProfilesRoot, { recursive: true });
+
+  // Exclusively reserve the target directory to prevent a concurrent import
+  // from reusing the same destination and overwriting profile files.
+  let restored: Profile = {
     ...manifest.profile,
     id: targetId,
     dataDir: join(destProfilesRoot, targetId),
   };
-
-  await mkdir(restored.dataDir, { recursive: true });
+  try {
+    await mkdir(restored.dataDir, { recursive: false });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    // Slot already taken — mint a fresh id and reserve it.
+    const freshId = randomUUID();
+    restored = { ...restored, id: freshId, dataDir: join(destProfilesRoot, freshId) };
+    await mkdir(restored.dataDir, { recursive: false });
+  }
 
   for (const fileMeta of manifest.files) {
     const len = plaintext.readUInt32BE(cursor);
     cursor += 4;
+    if (len !== fileMeta.size) {
+      throw new Error(`Frame length ${len} does not match manifest size ${fileMeta.size} for ${fileMeta.path}`);
+    }
+    if (cursor + len > plaintext.length) {
+      throw new Error(`Archive is truncated at file ${fileMeta.path}`);
+    }
     const content = plaintext.subarray(cursor, cursor + len);
     cursor += len;
     verifyChecksum(fileMeta, content);
@@ -232,6 +265,12 @@ export async function importProfile(
     for (const fileMeta of ext.files) {
       const len = plaintext.readUInt32BE(cursor);
       cursor += 4;
+      if (len !== fileMeta.size) {
+        throw new Error(`Frame length ${len} does not match manifest size ${fileMeta.size} for ${fileMeta.path}`);
+      }
+      if (cursor + len > plaintext.length) {
+        throw new Error(`Archive is truncated at file ${fileMeta.path}`);
+      }
       const content = plaintext.subarray(cursor, cursor + len);
       cursor += len;
       verifyChecksum(fileMeta, content);
@@ -265,7 +304,7 @@ async function writeGuarded(baseDir: string, relPath: string, content: Buffer): 
     throw new Error(`Refusing path-traversal entry: ${relPath}`);
   }
   await mkdir(join(absPath, ".."), { recursive: true });
-  await writeFile(absPath, content);
+  await writeFile(absPath, content, { flag: "wx" });
 }
 
 /**

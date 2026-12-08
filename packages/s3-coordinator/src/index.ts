@@ -29,6 +29,7 @@ export {
   profilesPrefix,
   parseStateKey,
   revisionKey,
+  profileRevisionKey,
   capabilityKey,
   encodeState,
   decodeState,

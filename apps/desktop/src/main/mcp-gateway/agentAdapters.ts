@@ -206,9 +206,13 @@ function mergeJsonServers(
   }
 
   // Drop owned entries that are no longer desired (disabled server, unbound
-  // browser, removed server, or a full uninstall).
+  // browser, removed server, or a full uninstall). `ownedKeys` is the ownership
+  // record — any key in it was written by us and can be safely removed,
+  // including legacy keys under older naming schemes.
   for (const key of owned) {
-    if (!desiredByKey.has(key) && key in servers) delete servers[key];
+    if (!desiredByKey.has(key) && key in servers) {
+      delete servers[key];
+    }
   }
 
   // Upsert desired entries. Existing keys keep their original position.

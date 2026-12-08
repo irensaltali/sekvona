@@ -82,23 +82,45 @@ export function SyncIssuesModal({
         confirmLabel: "Publish my version",
       });
       if (!confirmed) return;
+      // Verify the conflict is still at the same revision before resolving.
+      const fresh = await window.multizen.gateway.conflicts();
+      if (!fresh.ok) { setError(fresh.error.message); return; }
+      const still = fresh.value.find(
+        (x) => x.projectId === c.projectId && x.remoteRevision === c.remoteRevision,
+      );
+      if (!still) {
+        setError(`Conflict for ${c.projectId} changed — please review and try again.`);
+        await load();
+        return;
+      }
       await run(() => window.multizen.gateway.resolveConflicts(c.projectId, "mine"));
     },
-    [run],
+    [run, load],
   );
 
   const keepTheirs = useCallback(
     async (c: ConflictView) => {
       const confirmed = await confirm({
         title: `Discard this device’s version of ${c.projectId}?`,
-        body: "The version from the other device is already in use here. Your unsaved copy of this change is discarded and cannot be recovered.",
+        body: "All stored edits for this project are discarded — including any you have not reviewed. This cannot be recovered. The version currently in the cloud is accepted for every conflict in this project.",
         confirmLabel: "Discard my version",
         destructive: true,
       });
       if (!confirmed) return;
+      // Verify the conflict is still at the same revision before resolving.
+      const fresh = await window.multizen.gateway.conflicts();
+      if (!fresh.ok) { setError(fresh.error.message); return; }
+      const still = fresh.value.find(
+        (x) => x.projectId === c.projectId && x.remoteRevision === c.remoteRevision,
+      );
+      if (!still) {
+        setError(`Conflict for ${c.projectId} changed — please review and try again.`);
+        await load();
+        return;
+      }
       await run(() => window.multizen.gateway.resolveConflicts(c.projectId, "theirs"));
     },
-    [run],
+    [run, load],
   );
 
   const nothing =
@@ -182,7 +204,7 @@ export function SyncIssuesModal({
                           disabled={busy}
                           onClick={() => void keepMine(c)}
                         >
-                          Keep mine
+                          Keep mine (publish this device's copy)
                         </Button>
                         <Button
                           size="sm"
@@ -190,7 +212,7 @@ export function SyncIssuesModal({
                           disabled={busy}
                           onClick={() => void keepTheirs(c)}
                         >
-                          Use theirs
+                          Use theirs (apply the cloud version)
                         </Button>
                       </div>
                     </div>

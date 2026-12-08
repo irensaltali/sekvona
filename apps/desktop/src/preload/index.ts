@@ -523,6 +523,9 @@ const api = {
       directory: string,
       agents: readonly AgentKind[],
     ): Promise<GatewayOpResult<WorkspaceBindingView[]>> =>
+      // The main process validates that `directory` was returned by the native
+      // picker before installing agent configuration there; the renderer must
+      // call pickDirectory first and use its result verbatim.
       ipcRenderer.invoke("gateway:setDirectoryAgents", id, directory, agents),
     removeDirectory: (
       id: string,

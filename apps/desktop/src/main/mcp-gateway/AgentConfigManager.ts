@@ -72,9 +72,18 @@ export interface AgentConfigManagerDeps {
 
 export class AgentConfigManager {
   private readonly now: () => number;
+  /** Serializes installDirectory calls per canonical directory path. */
+  private readonly installQueues = new Map<string, Promise<unknown>>();
 
   constructor(private readonly deps: AgentConfigManagerDeps) {
     this.now = deps.now ?? Date.now;
+  }
+
+  private serializeInstall<T>(directory: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.installQueues.get(directory) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    this.installQueues.set(directory, next.catch(() => {}));
+    return next;
   }
 
   // ── directory association ───────────────────────────────────────────────
@@ -95,30 +104,26 @@ export class AgentConfigManager {
     const canonical = await canonicalizeWorkspace(directory);
     const { removed } = await this.deps.workspaces.setAgents(projectId, canonical, agents);
 
-    // Clean up de-selected agents first. A failure here is reported but does not
-    // block the new selection from installing; the operator is told which file
-    // still holds Sekvona entries.
-    const cleanupFailures: InstallFailure[] = [];
+    // Clean up de-selected agents before installing the new selection. Any
+    // cleanup failure is thrown immediately — it is never silently swallowed —
+    // so the operator is told exactly which file still holds Sekvona entries.
     for (const row of removed) {
       const failure = await this.uninstallOne(projectId, canonical, row);
-      if (failure) cleanupFailures.push(failure);
-    }
-
-    const view = await this.installDirectory(projectId, canonical);
-    if (cleanupFailures.length > 0) {
-      // Surface the cleanup problem on the agents that are still selected is
-      // wrong; instead re-add a row-less error entry is not representable. Throw
-      // only when nothing installed, otherwise the view already tells the story.
-      if (view.agents.length === 0) {
-        const first = cleanupFailures[0] as InstallFailure;
+      if (failure) {
+        // Persist the failure state (already done inside uninstallOne) and
+        // surface it; do not proceed to install with a half-cleaned workspace.
         throw new ConfigFileError(
-          `could not remove Sekvona entries from ${first.agent}: ${first.message}`,
+          `could not remove Sekvona entries from ${failure.agent}: ${failure.message}`,
           "io",
-          first.hint,
+          failure.hint,
         );
       }
+      // Cleanup confirmed: drop the now-empty row from the durable store so
+      // ownedKeys [] is not mistaken for "installed nothing" on a future read.
+      await this.deps.workspaces.dropAgent(projectId, canonical, row.agent);
     }
-    return view;
+
+    return this.installDirectory(projectId, canonical);
   }
 
   /**
@@ -282,13 +287,18 @@ export class AgentConfigManager {
     projectId: string,
     directory: string,
   ): Promise<WorkspaceBindingView> {
-    const binding = this.deps.workspaces.get(projectId, directory);
-    if (!binding) return { projectId, directory, agents: [] };
-    const desired = this.deps.desiredFor(projectId);
-    for (const row of binding.agents) {
-      await this.installOne(projectId, directory, row, desired);
-    }
-    return this.viewFor(projectId, directory);
+    // Serialize per canonical directory so concurrent reconcile calls (e.g.
+    // from an IPC request and a background sync pass) cannot interleave their
+    // ownedKeys snapshots and store updates for the same directory.
+    return this.serializeInstall(directory, async () => {
+      const binding = this.deps.workspaces.get(projectId, directory);
+      if (!binding) return { projectId, directory, agents: [] };
+      const desired = this.deps.desiredFor(projectId);
+      for (const row of binding.agents) {
+        await this.installOne(projectId, directory, row, desired);
+      }
+      return this.viewFor(projectId, directory);
+    });
   }
 
   /** Write (or clear) one agent's file, recording the outcome either way. */
@@ -299,20 +309,34 @@ export class AgentConfigManager {
     desired: readonly DesiredEndpoint[],
   ): Promise<void> {
     const adapter = adapterFor(row.agent);
+    // Snapshot ownedKeys before async operations so a concurrent modification
+    // cannot change what keys this call believes it owns.
+    const ownedKeys = [...row.ownedKeys];
+    const nextOwnedKeys = desired.map((d) => d.key);
     try {
-      const workspace = await canonicalizeWorkspace(directory);
-      const target = await resolveTargetPath(workspace, adapter.relativePath);
+      // `directory` is already the stored canonical path; re-canonicalizing it
+      // here could follow a replacement symlink to a different workspace.
+      const target = await resolveTargetPath(directory, adapter.relativePath);
+      // Persist the intended ownership BEFORE writing the config file so that
+      // a crash between the two leaves the store knowing which keys were (or
+      // were about to be) written — enabling cleanup on the next run rather
+      // than leaving orphaned entries with no ownership record.
+      await this.deps.workspaces.updateAgentState(projectId, directory, row.agent, {
+        ownedKeys: nextOwnedKeys,
+        status: "out-of-date",
+        error: undefined,
+      });
       const result = await this.deps.transactor.apply(target, (current) =>
         adapter.render({
           projectId,
           current,
           desired,
-          ownedKeys: row.ownedKeys,
+          ownedKeys,
         }),
       );
+      // Ownership is now durable; record the full success state.
       await this.deps.workspaces.updateAgentState(projectId, directory, row.agent, {
-        // Ownership now reflects exactly what we just wrote.
-        ownedKeys: desired.map((d) => d.key),
+        ownedKeys: nextOwnedKeys,
         desiredHash: hashDesired(desired),
         fileHash: result.fileHash,
         lastInstalledAt: this.now(),
@@ -343,11 +367,13 @@ export class AgentConfigManager {
     // Nothing was ever written for this agent: nothing to clean up.
     if (row.ownedKeys.length === 0) return null;
     const adapter = adapterFor(row.agent);
+    // Snapshot ownedKeys before async operations.
+    const ownedKeys = [...row.ownedKeys];
     try {
-      const workspace = await canonicalizeWorkspace(directory);
-      const target = await resolveTargetPath(workspace, adapter.relativePath);
+      // `directory` is already the stored canonical path; do not re-canonicalize.
+      const target = await resolveTargetPath(directory, adapter.relativePath);
       await this.deps.transactor.apply(target, (current) =>
-        adapter.render({ projectId, current, desired: [], ownedKeys: row.ownedKeys }),
+        adapter.render({ projectId, current, desired: [], ownedKeys }),
       );
       await this.deps.workspaces.updateAgentState(projectId, directory, row.agent, {
         ownedKeys: [],
@@ -359,18 +385,20 @@ export class AgentConfigManager {
       });
       return null;
     } catch (err) {
-      // A directory that no longer exists cannot hold our entries, so treat it
-      // as cleaned rather than blocking the operator forever.
+      // A directory that no longer exists is surfaced as an error so the
+      // operator knows what happened — treat it the same as any other failure.
       if (err instanceof ConfigFileError && err.code === "not-found") {
+        const message = `${directory} no longer exists`;
         await this.deps.workspaces.updateAgentState(projectId, directory, row.agent, {
-          ownedKeys: [],
-          desiredHash: null,
-          fileHash: null,
-          status: "out-of-date",
-          error: undefined,
-          hint: undefined,
+          status: "error",
+          error: message,
+          hint: "The workspace folder was moved or deleted. Remove it from this project.",
         });
-        return null;
+        return {
+          directory,
+          agent: row.agent,
+          message,
+        };
       }
       const { message, hint } = describe(err);
       await this.deps.workspaces.updateAgentState(projectId, directory, row.agent, {

@@ -33,7 +33,7 @@ import {
   decodeState,
   encodeState,
   initialState,
-  revisionKey,
+  profileRevisionKey,
   stateKey,
   parseStateKey,
   profilesPrefix,
@@ -233,6 +233,9 @@ export class S3Coordinator {
    */
   async capabilityProbe(force = false): Promise<CapabilityProbeResult> {
     if (!force && this.capabilityCache?.ok) return this.capabilityCache;
+    // Invalidate the cache before the probe so a concurrent ensureWritable()
+    // that starts while the probe is in-flight doesn't see the stale success.
+    if (force) this.capabilityCache = null;
     const result = await runCapabilityProbe(this.store, this.controlPrefix);
     if (result.ok) this.capabilityCache = result;
     return result;
@@ -307,7 +310,12 @@ export class S3Coordinator {
     // Best-effort immutable history record; state remains authoritative.
     let historyWarning: string | undefined;
     if (committed) {
-      historyWarning = await this.writeHistory(profileId, result.revision, args);
+      historyWarning = await this.writeHistory(
+        profileId,
+        result.state.generation ?? 0,
+        result.revision,
+        args,
+      );
     }
     return historyWarning ? { ...result, historyWarning } : result;
   }
@@ -437,12 +445,20 @@ export class S3Coordinator {
    * still holding a fencing token from before the deletion is fenced out — its
    * tokens belong to an earlier generation and can never match. Idempotent by
    * `operationId`. Reviving a non-tombstoned profile is a no-op success.
+   *
+   * Pass `tombstoneGeneration` to bind the revive to a specific tombstone — if
+   * the profile has since been re-tombstoned at a different generation the call
+   * will throw rather than silently clear the wrong tombstone.
    */
-  async reviveProfile(profileId: string, operationId: string): Promise<ReviveResult> {
+  async reviveProfile(
+    profileId: string,
+    operationId: string,
+    tombstoneGeneration?: number,
+  ): Promise<ReviveResult> {
     assertSafeProfileId(profileId);
     await this.ensureWritable();
     const { result } = await this.runCas<ReviveResult>(profileId, (loaded) =>
-      this.applyRevive(loaded, operationId),
+      this.applyRevive(loaded, operationId, tombstoneGeneration),
     );
     return result;
   }
@@ -502,6 +518,7 @@ export class S3Coordinator {
   private applyRevive(
     loaded: LoadedState,
     operationId: string,
+    tombstoneGeneration?: number,
   ): { replay: ReviveResult } | { next: ProfileState; result: ReviveResult } {
     const s = loaded.state;
     if (
@@ -514,6 +531,15 @@ export class S3Coordinator {
     // Not tombstoned → nothing to revive; idempotent success without a bump.
     if (s.tombstone === null) {
       return { replay: { state: toBackendState(s), revived: true } };
+    }
+    // If the caller bound the revive to a specific tombstone generation, verify
+    // it matches. A mismatch means the profile was re-tombstoned at a different
+    // generation (another delete happened after the caller read the tombstone).
+    if (tombstoneGeneration !== undefined && s.tombstone.generation !== tombstoneGeneration) {
+      throw syncError(SyncErrorCode.Internal, "revive tombstoneGeneration mismatch: profile was re-tombstoned", {
+        presented: tombstoneGeneration,
+        current: s.tombstone.generation,
+      });
     }
     const now = this.effectiveNow(loaded.serverDateMs);
     const generation = s.generation + 1;
@@ -666,6 +692,12 @@ export class S3Coordinator {
     this.assertNotTombstoned(s);
     // Idempotent replay of the same acquire.
     if (s.lastOperation && s.lastOperation.kind === "acquire" && s.lastOperation.operationId === operationId) {
+      // Only replay to the original requesting device and only while the lease is still active.
+      if (s.ownerDeviceId !== this.deviceId) {
+        throw syncError(SyncErrorCode.LeaseHeldByOther, "acquire replay denied: different device", {
+          ownerDeviceId: s.ownerDeviceId,
+        });
+      }
       return { replay: this.replayLease(s) };
     }
     const now = this.effectiveNow(loaded.serverDateMs);
@@ -735,6 +767,14 @@ export class S3Coordinator {
   ): { replay: LeaseResult } | { next: ProfileState; result: LeaseResult } {
     const s = loaded.state;
     if (s.lastOperation && s.lastOperation.kind === "renew" && s.lastOperation.operationId === operationId) {
+      // Replay is only valid for the same device, leaseId, and fencingToken.
+      if (
+        s.ownerDeviceId !== this.deviceId ||
+        s.lastOperation.leaseId !== leaseId ||
+        s.lastOperation.fencingToken !== fencingToken
+      ) {
+        throw syncError(SyncErrorCode.LeaseHeldByOther, "renew replay denied: credential mismatch");
+      }
       return { replay: this.replayLease(s) };
     }
     this.assertNotTombstoned(s);
@@ -777,6 +817,16 @@ export class S3Coordinator {
   ): { replay: PublishResult } | { next: ProfileState; result: PublishResult } {
     const s = loaded.state;
     if (s.lastOperation && s.lastOperation.kind === "publish" && s.lastOperation.operationId === args.operationId) {
+      // Replay is only valid when the same device/lease/fencing/snapshot is
+      // presented — a different caller must not receive another caller's result.
+      if (
+        s.ownerDeviceId !== this.deviceId ||
+        s.lastOperation.leaseId !== args.leaseId ||
+        s.lastOperation.fencingToken !== args.fencingToken ||
+        s.lastOperation.latestSnapshotId !== args.latestSnapshotId
+      ) {
+        throw syncError(SyncErrorCode.LeaseHeldByOther, "publish replay denied: credential or snapshot mismatch");
+      }
       return {
         replay: {
           state: toBackendState(s),
@@ -921,11 +971,12 @@ export class S3Coordinator {
    */
   private async writeHistory(
     profileId: string,
+    generation: number,
     revision: number,
     args: { operationId: string; latestSnapshotId: string; leaseId: string; fencingToken: number },
   ): Promise<string | undefined> {
     try {
-      const key = revisionKey(this.controlPrefix, revision, args.operationId);
+      const key = profileRevisionKey(this.controlPrefix, profileId, generation, revision, args.operationId);
       const record = {
         profileId,
         revision,
@@ -949,14 +1000,14 @@ export class S3Coordinator {
 
   /**
    * Optional strict cleanup of a tombstoned profile's immutable revision-history
-   * objects. Because history records live in a SHARED `<prefix>/revisions/`
-   * namespace (not profile-scoped in the key), we decode each candidate and
-   * delete ONLY records whose `profileId` matches — never another profile's
-   * history, never the state document, never the tombstone. Best-effort:
+   * objects. History records are now profile-scoped under
+   * `profiles/<id>/revisions/`, so the listing is exactly this profile's own
+   * records — no cross-profile scanning or JSON-body decode required. Best-effort:
    * returns a warning string if any delete/list step failed, else undefined.
    */
   private async cleanupHistory(profileId: string): Promise<string | undefined> {
-    const prefix = `${this.controlPrefix.replace(/^\/+/, "").replace(/\/+$/, "")}/revisions/`;
+    const p = this.controlPrefix.replace(/^\/+/, "").replace(/\/+$/, "");
+    const prefix = `${p}/profiles/${profileId}/revisions/`;
     let continuationToken: string | undefined;
     let failures = 0;
     let scanned = 0;
@@ -971,16 +1022,6 @@ export class S3Coordinator {
             return `history cleanup stopped at scan cap (${this.maxScanKeys})`;
           }
           scanned += 1;
-          let belongs = false;
-          try {
-            const got = await this.store.get(key);
-            const parsed = JSON.parse(got.text) as { profileId?: unknown };
-            belongs = parsed?.profileId === profileId;
-          } catch {
-            // Unreadable/foreign record — never delete what we cannot confirm.
-            continue;
-          }
-          if (!belongs) continue;
           try {
             await this.store.deleteStrict(key);
           } catch {

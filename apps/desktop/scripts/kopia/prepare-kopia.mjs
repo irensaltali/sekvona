@@ -253,7 +253,9 @@ async function writeFileAtomic(path, data) {
     ws.on("finish", resolvePromise);
     ws.end(data);
   });
-  await rm(path, { force: true });
+  // Rename directly over the destination without deleting it first.
+  // This avoids a window where the binary is missing if the rename fails;
+  // POSIX rename(2) atomically replaces the destination on the same filesystem.
   await rename(tmp, path);
 }
 
