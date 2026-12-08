@@ -417,8 +417,10 @@ export class S3ConditionalObjectStore implements ConditionalObjectStore {
     }
     const truncated = output.IsTruncated === true;
     const token = output.NextContinuationToken;
-    const nextContinuationToken =
-      truncated && typeof token === "string" && token.length > 0 ? token : null;
+    if (truncated && (typeof token !== "string" || token.length === 0)) {
+      throw new StoreError(StoreErrorKind.Malformed, "ListObjectsV2 response is truncated but NextContinuationToken is missing");
+    }
+    const nextContinuationToken = truncated ? token! : null;
     return { keys, nextContinuationToken };
   }
 

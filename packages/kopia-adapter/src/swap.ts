@@ -153,8 +153,8 @@ export async function atomicSwap(
       await fs.rename(liveDir, backupDir);
       movedLiveAside = true;
     }
-    stagingMoved = true;
     await fs.rename(stagingDir, liveDir);
+    stagingMoved = true; // set only after rename succeeds to prevent rollback from removing an unrelated liveDir
     return { backupDir };
   } catch (err) {
     // Roll back: restore the original live directory if we moved it aside.
