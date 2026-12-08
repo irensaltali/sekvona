@@ -409,7 +409,10 @@ export class GatewayRuntime {
     try {
       await connector.connect();
     } catch (err) {
-      if (config.auth === "oauth" && err instanceof UnauthorizedError) {
+      // The connector already classified the error into its own phase before
+      // rethrowing, so trust that as the authoritative signal — the SDK may
+      // wrap UnauthorizedError in a generic Error before it surfaces here.
+      if (config.auth === "oauth" && (err instanceof UnauthorizedError || rt.connector?.state === "auth-required")) {
         rt.authRequired = true;
         rt.lastError = "Sign in to connect this server.";
       } else {

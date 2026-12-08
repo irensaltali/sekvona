@@ -204,14 +204,14 @@ export class HttpConnector {
       }
       this.phase = "connected";
     } catch (error) {
-      this.phase = error instanceof UnauthorizedError ? "auth-required" : "failed";
+      this.phase = isUnauthorizedError(error) ? "auth-required" : "failed";
       this.failure = `${stage} failed: ${connectionFailureReason(error)}`;
       if (this.connectGeneration === gen) {
         await this.transport?.close().catch(() => {});
       }
       // Rethrow with sanitized message so callers (e.g. GatewayRuntime) cannot
       // expose raw upstream HTTP response bodies through status messages.
-      if (error instanceof UnauthorizedError) throw error;
+      if (isUnauthorizedError(error)) throw error;
       // Include the original error message in the thrown error so callers that
       // need to match specific upstream messages (e.g. in tests) can do so,
       // while connectionError stays sanitized for UI display.
@@ -239,7 +239,7 @@ export class HttpConnector {
       await this.transport.send(message);
     } catch (error) {
       if (initializeKey !== null) this.pendingInitialize.delete(initializeKey);
-      this.phase = error instanceof UnauthorizedError ? "auth-required" : "failed";
+      this.phase = isUnauthorizedError(error) ? "auth-required" : "failed";
       // Sanitize transport errors before propagating so raw upstream response
       // bodies (which may contain sensitive data) cannot reach downstream callers.
       const sanitized = sanitizeTransportError(error);
@@ -258,9 +258,22 @@ export class HttpConnector {
   }
 }
 
+/**
+ * Detect UnauthorizedError even when the error was thrown from a different copy
+ * of the SDK (e.g. apps/desktop's node_modules vs. packages/mcp-gateway's
+ * node_modules). instanceof fails across module-instance boundaries, so fall
+ * back to the constructor name as a stable identifier.
+ */
+function isUnauthorizedError(err: unknown): err is UnauthorizedError {
+  return (
+    err instanceof UnauthorizedError ||
+    (err instanceof Error && err.constructor.name === "UnauthorizedError")
+  );
+}
+
 /** Sanitize a transport error so raw upstream response bodies don't leak. */
 function sanitizeTransportError(error: unknown): Error {
-  if (error instanceof UnauthorizedError) return error;
+  if (isUnauthorizedError(error)) return error as UnauthorizedError;
   if (error instanceof StreamableHTTPError)
     return new Error(`server returned HTTP ${error.code}`);
   if (error instanceof McpError) return error;
@@ -276,7 +289,7 @@ function sanitizeTransportError(error: unknown): Error {
 
 /** Only fixed descriptions and numeric codes reach the UI, never upstream payloads. */
 function connectionFailureReason(error: unknown): string {
-  if (error instanceof UnauthorizedError) return "sign in to authorize this server.";
+  if (isUnauthorizedError(error)) return "sign in to authorize this server.";
   if (error instanceof StreamableHTTPError) return `the server returned HTTP ${error.code}.`;
   if (error instanceof McpError) {
     if (error.code === ErrorCode.RequestTimeout) return "no response within 10 seconds.";

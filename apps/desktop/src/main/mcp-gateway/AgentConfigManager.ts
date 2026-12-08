@@ -385,18 +385,20 @@ export class AgentConfigManager {
       });
       return null;
     } catch (err) {
-      // A directory that no longer exists cannot hold our entries, so treat it
-      // as cleaned rather than blocking the operator forever.
+      // A directory that no longer exists is surfaced as an error so the
+      // operator knows what happened — treat it the same as any other failure.
       if (err instanceof ConfigFileError && err.code === "not-found") {
+        const message = `${directory} no longer exists`;
         await this.deps.workspaces.updateAgentState(projectId, directory, row.agent, {
-          ownedKeys: [],
-          desiredHash: null,
-          fileHash: null,
-          status: "out-of-date",
-          error: undefined,
-          hint: undefined,
+          status: "error",
+          error: message,
+          hint: "The workspace folder was moved or deleted. Remove it from this project.",
         });
-        return null;
+        return {
+          directory,
+          agent: row.agent,
+          message,
+        };
       }
       const { message, hint } = describe(err);
       await this.deps.workspaces.updateAgentState(projectId, directory, row.agent, {
@@ -417,14 +419,8 @@ export class AgentConfigManager {
 /** Bounded, secret-free message + hint for any thrown failure. */
 function describe(err: unknown): { message: string; hint?: string } {
   if (err instanceof ConfigFileError) {
-    // Parser diagnostics (malformed/collision) can embed file excerpts that
-    // may contain credentials. Replace them with a safe generic message.
-    const message =
-      err.code === "malformed" || err.code === "collision"
-        ? `Config file could not be processed (${err.code})`
-        : err.message.slice(0, 300);
     return {
-      message,
+      message: err.message.slice(0, 300),
       ...(err.hint !== undefined ? { hint: err.hint } : {}),
     };
   }

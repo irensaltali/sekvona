@@ -45,6 +45,12 @@ export interface AgentState {
   error?: string;
   /** Actionable recovery hint for a known agent precondition. */
   hint?: string;
+  /**
+   * Set while the agent has been deselected but its owned entries haven't been
+   * cleaned yet. Such rows are hidden from list views but kept in the durable
+   * record so ownedKeys survive a crash between deselection and cleanup.
+   */
+  pendingRemoval?: true;
 }
 
 /** One directory associated with one project. */
@@ -204,7 +210,10 @@ export class WorkspaceBindingStore {
   /** Every binding on this device. */
   listAll(): Binding[] {
     this.assertLoaded();
-    return this.state.bindings.map(cloneBinding);
+    return this.state.bindings.map((b) => ({
+      ...cloneBinding(b),
+      agents: b.agents.filter((a) => !a.pendingRemoval).map(cloneAgent),
+    }));
   }
 
   /** Bindings for one project, sorted by directory for stable UI ordering. */
@@ -212,7 +221,7 @@ export class WorkspaceBindingStore {
     this.assertLoaded();
     return this.state.bindings
       .filter((b) => b.projectId === projectId)
-      .map(cloneBinding)
+      .map((b) => ({ ...cloneBinding(b), agents: b.agents.filter((a) => !a.pendingRemoval).map(cloneAgent) }))
       .sort((a, b) => a.directory.localeCompare(b.directory));
   }
 
@@ -254,7 +263,7 @@ export class WorkspaceBindingStore {
     // Keep removed agents in the persisted binding so their ownedKeys survive a
     // crash between this save and the caller's uninstall. Callers must call
     // dropAgent() after confirmed cleanup to remove them from the durable record.
-    const keptRemoved = removed.map((a) => ({ ...cloneAgent(a), status: "out-of-date" as const }));
+    const keptRemoved = removed.map((a) => ({ ...cloneAgent(a), status: "out-of-date" as const, pendingRemoval: true as const }));
     const next: Binding = {
       projectId,
       directory,

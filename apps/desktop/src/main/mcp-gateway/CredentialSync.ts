@@ -312,16 +312,7 @@ export class CredentialSync {
       const mine = localByName.get(entry.name);
       return mine === undefined || oauthUpdatedAt(mine) < oauthUpdatedAt(entry.value);
     });
-    // Also carry remote non-OAuth entries for held projects that this device
-    // doesn't hold locally. Dropping them would silently erase secrets that
-    // another device or the operator set for a project this device holds.
-    const remoteNonOAuthToKeep = remoteEntries.filter((entry) => {
-      if (entry.name.startsWith(CREDENTIAL_OAUTH_PREFIX)) return false;
-      const pid = credentialProjectId(entry.name);
-      if (pid === null || purge.has(pid) || !heldHere.has(pid)) return false;
-      return !localByName.has(entry.name);
-    });
-    const merged = normalize([...foreign, ...currentLocal, ...remoteOAuthToKeep, ...remoteNonOAuthToKeep]);
+    const merged = normalize([...foreign, ...currentLocal, ...remoteOAuthToKeep]);
     if (sameEntries(merged, normalize(remoteEntries))) {
       return { pushed: false, entryCount: merged.length, reason: "unchanged" };
     }

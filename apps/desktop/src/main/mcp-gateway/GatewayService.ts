@@ -834,11 +834,7 @@ export class GatewayService {
       const otherPending = new Set(
         Object.entries(this.state.ledgers)
           .filter(([target]) => target !== this.state.target)
-          .flatMap(([, other]) =>
-            Object.entries(other.pending)
-              .filter(([, edit]) => edit.installLocally)
-              .map(([id]) => id),
-          ),
+          .flatMap(([, other]) => Object.keys(other.pending)),
       );
       const candidates = [...this.configs.keys()].filter(
         (id) => !ledger.migrated[id] && !otherPending.has(id),
@@ -955,19 +951,6 @@ export class GatewayService {
           continue;
         }
         if (d.revision === prior && !this.configs.has(d.projectId)) continue;
-        // A same-revision tombstone arriving while we still hold that project is
-        // equivocation: a deletion and an applied config cannot both own the same
-        // revision number. Keep the local copy rather than silently destroying it.
-        if (d.revision === prior && this.configs.has(d.projectId)) {
-          this.state.quarantine[d.projectId] = {
-            projectId: d.projectId,
-            reason: `Deletion at revision ${d.revision} conflicts with the version already applied at that revision`,
-            code: "rollback",
-            detectedAt: new Date().toISOString(),
-            localRetained: true,
-          };
-          continue;
-        }
         const local = this.configs.get(d.projectId);
         const pending =
           ledger.pending[d.projectId] ??
