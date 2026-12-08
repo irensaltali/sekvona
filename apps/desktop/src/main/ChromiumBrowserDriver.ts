@@ -140,6 +140,8 @@ interface DriverEvents {
  */
 export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver {
   private readonly running = new Map<ProfileId, RunningProcess>();
+  /** Per-profile in-flight launch promises — collapses concurrent launch() calls. */
+  private readonly launching = new Map<ProfileId, Promise<LaunchedProfile>>();
   private nextPort = 9222;
   private readonly profileManager: ProfileManager;
   private readonly engineRegistry: EngineRegistry;
@@ -185,6 +187,22 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
       };
     }
 
+    // Serialize concurrent launch() calls per profile — two callers racing on a
+    // cold cache would otherwise both pass the running check and try to spawn
+    // separate Chromium processes for the same profile + data directory.
+    const inFlight = this.launching.get(profileId);
+    if (inFlight) return inFlight;
+
+    const promise = this._doLaunch(profileId);
+    this.launching.set(profileId, promise);
+    try {
+      return await promise;
+    } finally {
+      this.launching.delete(profileId);
+    }
+  }
+
+  private async _doLaunch(profileId: ProfileId): Promise<LaunchedProfile> {
     const profile = this.profileManager.get(profileId);
     if (!profile) throw new Error(`Profile ${profileId} not found`);
 
