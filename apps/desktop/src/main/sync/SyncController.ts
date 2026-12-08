@@ -1134,11 +1134,9 @@ export class SyncController {
   }
 
   private async releaseInternal(profileId: string): Promise<ProfileSyncStatusView> {
-    // Wait for any in-flight close to fully complete before checking isRunning —
-    // the driver clears its running flag before the process exits, so an
-    // immediate check can pass while shutdown is still in progress.
-    const pending = this.profileJobs.get(profileId);
-    if (pending) await pending.catch(() => {});
+    // releaseInternal always runs inside withProfile's serialized queue, so any
+    // prior job (e.g. a browser close) has already settled before we get here.
+    // Awaiting profileJobs here would deadlock — we ARE the current job.
     if (this.deps.driver.isRunning(profileId)) {
       throw syncError(
         SyncErrorCode.BrowserStillRunning,
@@ -1810,10 +1808,15 @@ export class SyncController {
     // Capture the lease object so we can verify it is still held before install.
     const acquiredLeaseRef = this.leases.get(profileId)!;
 
-    // Read authoritative remote state under the acquired lease.
+    // Read authoritative remote state under the acquired lease. We call
+    // getState() separately — not acquired.state — because the coordinator
+    // returns the per-profile remote state via getState(profileId), while
+    // acquired.state may reflect a different profile's shared state in
+    // implementations that use a single backing object (e.g. tests).
+    const remoteStateResult = await coordinator.getState(profileId);
     const remote = {
-      revision: acquired.state.currentRevision,
-      latestSnapshotId: acquired.state.latestSnapshotId,
+      revision: remoteStateResult.kind === "state" ? remoteStateResult.state.currentRevision : NO_REVISION,
+      latestSnapshotId: remoteStateResult.kind === "state" ? (remoteStateResult.state.latestSnapshotId ?? null) : null,
     };
     if (remote.revision === NO_REVISION || !remote.latestSnapshotId) {
       throw syncError(SyncErrorCode.RevisionNotFound, "no remote snapshot for that id", {
@@ -2947,6 +2950,7 @@ export class SyncController {
     if (pending.length > 0) await Promise.allSettled(pending);
     for (const held of this.leases.values()) {
       clearInterval(held.renewTimer);
+      clearTimeout(held.expireTimer);
     }
     this.leases.clear();
   }
