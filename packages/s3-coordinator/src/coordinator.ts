@@ -233,6 +233,9 @@ export class S3Coordinator {
    */
   async capabilityProbe(force = false): Promise<CapabilityProbeResult> {
     if (!force && this.capabilityCache?.ok) return this.capabilityCache;
+    // Invalidate the cache before the probe so a concurrent ensureWritable()
+    // that starts while the probe is in-flight doesn't see the stale success.
+    if (force) this.capabilityCache = null;
     const result = await runCapabilityProbe(this.store, this.controlPrefix);
     if (result.ok) this.capabilityCache = result;
     return result;
@@ -666,6 +669,12 @@ export class S3Coordinator {
     this.assertNotTombstoned(s);
     // Idempotent replay of the same acquire.
     if (s.lastOperation && s.lastOperation.kind === "acquire" && s.lastOperation.operationId === operationId) {
+      // Only replay to the original requesting device and only while the lease is still active.
+      if (s.ownerDeviceId !== this.deviceId) {
+        throw syncError(SyncErrorCode.LeaseHeldByOther, "acquire replay denied: different device", {
+          ownerDeviceId: s.ownerDeviceId,
+        });
+      }
       return { replay: this.replayLease(s) };
     }
     const now = this.effectiveNow(loaded.serverDateMs);
@@ -735,6 +744,14 @@ export class S3Coordinator {
   ): { replay: LeaseResult } | { next: ProfileState; result: LeaseResult } {
     const s = loaded.state;
     if (s.lastOperation && s.lastOperation.kind === "renew" && s.lastOperation.operationId === operationId) {
+      // Replay is only valid for the same device, leaseId, and fencingToken.
+      if (
+        s.ownerDeviceId !== this.deviceId ||
+        s.lastOperation.leaseId !== leaseId ||
+        s.lastOperation.fencingToken !== fencingToken
+      ) {
+        throw syncError(SyncErrorCode.LeaseHeldByOther, "renew replay denied: credential mismatch");
+      }
       return { replay: this.replayLease(s) };
     }
     this.assertNotTombstoned(s);

@@ -188,8 +188,8 @@ export function parseStateKey(controlPrefix: string, key: string): string | null
 /** Object key for an immutable revision (history) record. */
 export function revisionKey(controlPrefix: string, revision: number, operationId: string): string {
   const p = normalizePrefix(controlPrefix);
-  if (!Number.isInteger(revision) || revision < 0) {
-    throw new StoreError(StoreErrorKind.Malformed, "revision must be a non-negative integer");
+  if (!Number.isSafeInteger(revision) || revision < 0) {
+    throw new StoreError(StoreErrorKind.Malformed, "revision must be a non-negative safe integer");
   }
   const safeOp = sanitizeOperationIdForKey(operationId);
   return `${p}/revisions/${revision}-${safeOp}.json`;
@@ -231,8 +231,8 @@ function checkIdField(name: string, v: unknown, nullable: boolean): string | nul
 }
 
 function checkFiniteInt(name: string, v: unknown, min: number): number {
-  if (typeof v !== "number" || !Number.isInteger(v) || v < min) {
-    throw new StoreError(StoreErrorKind.Malformed, `${name} must be an integer >= ${min}`);
+  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < min) {
+    throw new StoreError(StoreErrorKind.Malformed, `${name} must be a safe integer >= ${min}`);
   }
   return v;
 }
@@ -334,6 +334,14 @@ export function decodeState(bytes: Uint8Array, expectedProfileId: string): Profi
   const leaseId = checkIdField("leaseId", parsed.leaseId, true);
   const leaseExpiresAt = checkExpiry("leaseExpiresAt", parsed.leaseExpiresAt);
   const fencingToken = checkFiniteInt("fencingToken", parsed.fencingToken, 0);
+
+  // Lease fields must be either all present or all null; a partial tuple
+  // (e.g. owner with no expiry) would be treated as an immediately available
+  // takeover target, bypassing expiry checks.
+  const leaseFieldsPresent = [ownerDeviceId, leaseId, leaseExpiresAt].filter((v) => v !== null);
+  if (leaseFieldsPresent.length !== 0 && leaseFieldsPresent.length !== 3) {
+    throw new StoreError(StoreErrorKind.Malformed, "lease fields must be all-null or all-present");
+  }
   const updatedAt = checkIdField("updatedAt", parsed.updatedAt, false) as string;
   const updatedByDeviceId = checkIdField("updatedByDeviceId", parsed.updatedByDeviceId, true);
   const lastOperation = decodeLastOperation(parsed.lastOperation);
@@ -344,7 +352,26 @@ export function decodeState(bytes: Uint8Array, expectedProfileId: string): Profi
   let tombstone: Tombstone | null;
   if (version === 2) {
     generation = checkFiniteInt("generation", parsed.generation, 0);
+    // In v2 the tombstone field must be explicitly present — treat undefined as
+    // a malformed document rather than implicitly defaulting to null.
+    if (!("tombstone" in parsed)) {
+      throw new StoreError(StoreErrorKind.Malformed, "tombstone field is required in v2 state");
+    }
     tombstone = decodeTombstone(parsed.tombstone);
+    // A non-null tombstone must carry a matching generation.
+    if (tombstone !== null && tombstone.generation !== generation) {
+      throw new StoreError(
+        StoreErrorKind.Malformed,
+        "tombstone.generation does not match profile generation",
+      );
+    }
+    // A tombstoned profile must have no active owner.
+    if (tombstone !== null && ownerDeviceId !== null) {
+      throw new StoreError(
+        StoreErrorKind.Malformed,
+        "tombstoned profile must not have an active owner",
+      );
+    }
   } else {
     // v1: reject unexpected new fields being smuggled in, else default.
     if (parsed.generation !== undefined) {
