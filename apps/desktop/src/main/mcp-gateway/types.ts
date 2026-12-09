@@ -320,10 +320,17 @@ export interface UpdateProjectInput {
 // project never carries another machine's filesystem layout.
 
 /** The coding agents whose workspace MCP configuration MultiZen can manage. */
-export type AgentKind = "claude-code" | "cursor" | "codex" | "kiro-cli";
+export type AgentKind = "claude-code" | "cursor" | "codex" | "kiro-cli" | "gemini-cli" | "generic-mcp";
 
 /** Every supported agent, in stable display order. */
-export const AGENT_KINDS: readonly AgentKind[] = ["claude-code", "cursor", "codex", "kiro-cli"];
+export const AGENT_KINDS: readonly AgentKind[] = [
+  "claude-code",
+  "cursor",
+  "codex",
+  "kiro-cli",
+  "gemini-cli",
+  "generic-mcp",
+];
 
 /** Human-readable agent labels for the UI. */
 export const AGENT_LABELS: Readonly<Record<AgentKind, string>> = {
@@ -331,6 +338,8 @@ export const AGENT_LABELS: Readonly<Record<AgentKind, string>> = {
   cursor: "Cursor",
   codex: "Codex",
   "kiro-cli": "Kiro CLI",
+  "gemini-cli": "Gemini CLI",
+  "generic-mcp": "Generic MCP",
 };
 
 /** Installation state of one directory+agent pair. */

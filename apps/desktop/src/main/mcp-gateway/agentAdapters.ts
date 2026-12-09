@@ -488,6 +488,64 @@ function normalizeJoin(before: string, after: string): string {
 }
 
 
+/**
+ * Gemini CLI (antigravity) — `<workspace>/.gemini/settings.json`.
+ *
+ * Gemini CLI stores workspace-level settings in `.gemini/settings.json`, which
+ * may carry other keys (e.g. `trustedWorkspaces`). Sekvona merges only the
+ * `mcpServers` block and preserves everything else. Environment variables are
+ * expanded with the `${NAME}` syntax.
+ */
+export const geminiCliAdapter: AgentAdapter = {
+  agent: "gemini-cli",
+  relativePath: [".gemini", "settings.json"],
+  postInstallHint:
+    "Gemini CLI requires the workspace to be trusted before it loads workspace " +
+    "settings. If the servers do not appear, run `gemini` in this directory and " +
+    "approve the workspace when prompted.",
+  render: (args) =>
+    mergeJsonServers(
+      args,
+      (e) => ({
+        url: e.url,
+        ...(e.authEnvName !== undefined
+          ? { headers: { Authorization: `Bearer \${${e.authEnvName}}` } }
+          : {}),
+      }),
+      ".gemini/settings.json",
+    ),
+};
+
+/**
+ * Generic MCP — `<workspace>/mcp.json`.
+ *
+ * A plain `mcpServers` JSON file at the workspace root, compatible with any
+ * MCP-aware client that supports streamable-HTTP remotes. Clients that do not
+ * read this location automatically can be pointed at it in their own settings.
+ * The `type: "http"` field follows the MCP specification and is understood by
+ * most modern clients; clients that ignore it fall back to URL-based detection.
+ */
+export const genericMcpAdapter: AgentAdapter = {
+  agent: "generic-mcp",
+  relativePath: ["mcp.json"],
+  postInstallHint:
+    "This is a client-agnostic MCP config written to mcp.json at the workspace " +
+    "root. Point your MCP client at this file, or copy the relevant entries into " +
+    "its own configuration.",
+  render: (args) =>
+    mergeJsonServers(
+      args,
+      (e) => ({
+        type: "http",
+        url: e.url,
+        ...(e.authEnvName !== undefined
+          ? { headers: { Authorization: `Bearer \${${e.authEnvName}}` } }
+          : {}),
+      }),
+      "mcp.json",
+    ),
+};
+
 // ── registry ────────────────────────────────────────────────────────────────
 
 /** Every adapter, keyed by agent. */
@@ -496,6 +554,8 @@ export const AGENT_ADAPTERS: Readonly<Record<AgentKind, AgentAdapter>> = {
   cursor: cursorAdapter,
   codex: codexAdapter,
   "kiro-cli": kiroCliAdapter,
+  "gemini-cli": geminiCliAdapter,
+  "generic-mcp": genericMcpAdapter,
 };
 
 /** Look up the adapter for an agent. */
