@@ -1,6 +1,6 @@
 {
   "name": "multizen",
-  "version": "0.5.5",
+  "version": "0.6.0",
   "private": true,
   "description": "An independent browser workspace for profiles, agents, and encrypted sync.",
   "homepage": "https://github.com/irensaltali/sekvona",

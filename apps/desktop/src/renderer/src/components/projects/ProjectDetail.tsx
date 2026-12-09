@@ -20,6 +20,7 @@ import type {
 } from "../../types";
 import { Button } from "../atoms/Button";
 import { Pill, confirm } from "../atoms";
+import { SkillsSection } from "./SkillsSection";
 import { ServersSection } from "./ServersSection";
 import { ProjectHistoryModal } from "./ProjectHistoryModal";
 import { ReferencesSection } from "./ReferencesSection";
@@ -329,6 +330,8 @@ export function ProjectDetail({
           }}
           onError={setError}
         />
+
+        <SkillsSection key={project.id} projectId={project.id} bindings={bindings} />
 
         <ReferencesSection
           projectId={project.id}

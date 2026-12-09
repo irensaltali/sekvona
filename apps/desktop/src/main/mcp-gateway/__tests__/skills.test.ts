@@ -1,0 +1,107 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { SkillManager } from "../skills/SkillManager.ts";
+import { skillDirectories, type SkillAgent } from "../skills/types.ts";
+import { githubBundle, inspectRepo, searchCatalog } from "../skills/sources.ts";
+
+test("projects retain selections, apply manual and automatic updates and preserve edited targets", async (t) => {
+  const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "skill-test-")));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const source = path.join(tmp, "source");
+  await fs.mkdir(source);
+  const manifest = "---\nname: reviews\ndescription: Review code\n---\n";
+  const original = manifest + "one";
+  await fs.writeFile(path.join(source, "SKILL.md"), original);
+  const agents = Object.keys(skillDirectories) as SkillAgent[];
+  const targets = agents.map((agent, i) => ({
+    agent,
+    directory: path.join(tmp, "workspace" + (i % 2)),
+  }));
+  for (const target of targets) await fs.mkdir(target.directory, { recursive: true });
+  const manager = new SkillManager(path.join(tmp, "store"), () => targets);
+  const cmd = manager.command.bind(manager, "project");
+  const skill = (await cmd({ op: "import", path: source })).skills[0]!;
+  const id = skill.id;
+  for (const target of targets) await cmd({ op: "target", target, id, selected: true });
+  const destinations = targets.map((t) =>
+    path.join(t.directory, skillDirectories[t.agent], "skills", "reviews", "SKILL.md"),
+  );
+  for (const p of destinations) assert.equal(await fs.readFile(p, "utf8"), original);
+  await cmd({ op: "target", id, target: targets[0]!, selected: false });
+  await cmd({ op: "set", id, enabled: false });
+  await cmd({ op: "set", id, enabled: true });
+  await assert.rejects(fs.access(destinations[0]!));
+  await fs.writeFile(path.join(source, "SKILL.md"), manifest + "two");
+  assert.ok((await cmd({ op: "check" })).skills[0]?.pending);
+  assert.equal(await fs.readFile(destinations[1]!, "utf8"), original);
+  await cmd({ op: "update", id });
+  await cmd({ op: "set", id, automatic: true });
+  await fs.writeFile(destinations[1]!, "local edit");
+  await fs.writeFile(path.join(source, "SKILL.md"), manifest + "three");
+  const result = await cmd({ op: "check" });
+  assert.match(result.skills[0]!.targets[1]!.error!, /Conflict/);
+  assert.equal(await fs.readFile(destinations[1]!, "utf8"), "local edit");
+  assert.equal(await fs.readFile(destinations[2]!, "utf8"), manifest + "three");
+  await fs.writeFile(destinations[1]!, manifest + "two");
+  await cmd({ op: "retry", id });
+  await cmd({ op: "target", id, target: targets[0]!, selected: true });
+  for (const p of destinations) assert.equal(await fs.readFile(p, "utf8"), manifest + "three");
+  await manager.cleanup("project", () => false, true);
+  for (const p of destinations) await assert.rejects(fs.access(p));
+});
+
+test("adopted local skill can be restored without an external source", async (t) => {
+  const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "skill-adopt-")));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const target = { directory, agent: "codex" as const };
+  const folder = path.join(directory, ".agents", "skills", "reviews");
+  await fs.mkdir(folder, { recursive: true });
+  await fs.writeFile(path.join(folder, "SKILL.md"), "---\nname: reviews\n---\n");
+  const manager = new SkillManager(path.join(directory, "state"), () => [target]);
+  const cmd = manager.command.bind(manager, "one");
+  assert.equal((await cmd({ op: "list" })).unmanaged[0]?.name, "reviews");
+  const id = (await cmd({ op: "import", path: folder, adopt: target })).skills[0]!.id;
+  await assert.rejects(
+    manager.command("two", { op: "import", path: folder, adopt: target }),
+    /Another project/,
+  );
+  await cmd({ op: "set", id, enabled: false });
+  await assert.rejects(fs.access(folder));
+  await cmd({ op: "set", id, enabled: true });
+  await fs.access(path.join(folder, "SKILL.md"));
+});
+
+test("catalog metrics and multi-skill GitHub repositories use the selected subdirectory", async (t) => {
+  const tree = ["a/SKILL.md", "b/SKILL.md", "b/examples/one"].map((path) => ({
+    path,
+    type: "blob",
+    mode: "100644",
+    size: 10,
+  }));
+  const revision = "a".repeat(40);
+  t.mock.method(globalThis, "fetch", async (input: URL | string) => {
+    const url = String(input);
+    if (url.includes("raw.githubusercontent")) return new Response("content");
+    const body = url.includes("api/search")
+      ? { skills: [{ source: "foo/bar", skillId: "b", installs: 12 }] }
+      : url.includes("git/trees")
+        ? { tree }
+        : url.includes("commits")
+          ? { sha: revision }
+          : { default_branch: "main", stargazers_count: 4 };
+    return Response.json(body);
+  });
+  const catalog = await searchCatalog("b");
+  assert.equal(catalog[0]?.rating, undefined);
+  const repo = await inspectRepo("https://github.com/foo/bar");
+  assert.equal(repo.stars, 4);
+  assert.equal(repo.sources.length, 2);
+  const bundle = await githubBundle(repo.sources[1]!);
+  assert.deepEqual(
+    bundle.files.map((f) => f.path),
+    ["SKILL.md", "examples/one"],
+  );
+});

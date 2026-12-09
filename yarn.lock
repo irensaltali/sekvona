@@ -1622,6 +1622,7 @@ __metadata:
     uuid: "npm:^11.0.5"
     vite: "npm:^6.0.3"
     vitest: "npm:2.1.9"
+    yaml: "npm:2.8.1"
   languageName: unknown
   linkType: soft
 
