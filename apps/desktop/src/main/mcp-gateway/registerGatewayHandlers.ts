@@ -53,9 +53,9 @@ export function registerGatewayHandlers(
   host: GatewayIpcHost,
 ): void {
   // ── projects ──────────────────────────────────────────────────────────
-  ipcMain.handle("gateway:skills", (_e,id:string,c:SkillCommand)=>controller.skills(id,c));
-  ipcMain.handle("gateway:searchSkills", (_e,q:string)=>searchCatalog(q));
-  ipcMain.handle("gateway:inspectSkillRepo", (_e,repo:string)=>inspectRepo(repo));
+  ipcMain.handle("gateway:skills", (_e, id: string, c: SkillCommand) => controller.skills(id, c));
+  ipcMain.handle("gateway:searchSkills", (_e, q: string) => searchCatalog(q));
+  ipcMain.handle("gateway:inspectSkillRepo", (_e, repo: string) => inspectRepo(repo));
   ipcMain.handle("gateway:listProjects", () => controller.listProjects());
   ipcMain.handle("gateway:getProject", (_e, id: string) => controller.getProject(id));
   ipcMain.handle("gateway:createProject", (_e, input: CreateProjectInput) =>

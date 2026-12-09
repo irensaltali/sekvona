@@ -105,3 +105,25 @@ test("catalog metrics and multi-skill GitHub repositories use the selected subdi
     ["SKILL.md", "examples/one"],
   );
 });
+
+test("retry recovers an interrupted update from the previous installation", async (t) => {
+  const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "skill-retry-")));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const target = { directory, agent: "codex" as const };
+  const store = path.join(directory, "state");
+  const source = path.join(directory, "src");
+  const folder = path.join(directory, ".agents", "skills", "reviews");
+  await fs.mkdir(source);
+  const manifest = "---\nname: reviews\n---\n";
+  await fs.writeFile(path.join(source, "SKILL.md"), manifest);
+  const manager = new SkillManager(store, () => [target]);
+  const skill = (await manager.command("one", { op: "import", path: source })).skills[0]!;
+  await manager.command("one", { op: "target", id: skill.id, target, selected: true });
+  await fs.writeFile(path.join(source, "SKILL.md"), manifest + "updated");
+  await manager.command("one", { op: "check" });
+  await fs.rename(folder, path.join(directory, ".agents", ".sekvona-" + skill.id + "-previous"));
+  const restarted = new SkillManager(store, () => [target]);
+  const result = await restarted.command("one", { op: "update", id: skill.id });
+  assert.equal(result.skills[0]!.targets[0]?.error, undefined);
+  assert.equal(await fs.readFile(path.join(folder, "SKILL.md"), "utf8"), manifest + "updated");
+});

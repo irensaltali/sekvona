@@ -312,9 +312,8 @@ export class GatewayController {
     return ok(await this.projectView(rebuilt));
   }
 
-  async skills(id:string, command:import("./skills/types.ts").SkillCommand) {
-    if (!this.service.configOf(id)) throw Error("Project not found.");
-    return this.service.skills.command(id,command);
+  async skills(id: string, command: import("./skills/types.ts").SkillCommand) {
+    return this.service.projectSkills(id, command);
   }
 
   async deleteProject(projectId: string): Promise<GatewayOpResult<{ deleted: string }>> {

@@ -250,9 +250,9 @@ export function createFakeGateway(
   const requireProject = (id: string): ProjectView | null => state.projects.get(id) ?? null;
 
   const api: MultizenApi["gateway"] = {
-    skills:vi.fn(async()=>({skills:[],unmanaged:[]})),
-    searchSkills:vi.fn(async()=>[]),
-    inspectSkillRepo:vi.fn(async()=>({stars:0,sources:[]})),
+    skills: vi.fn(async () => ({ skills: [], unmanaged: [] })),
+    searchSkills: vi.fn(async () => []),
+    inspectSkillRepo: vi.fn(async () => ({ stars: 0, sources: [] })),
     listProjects: vi.fn(async () =>
       initial.failList !== undefined
         ? err("io", initial.failList)

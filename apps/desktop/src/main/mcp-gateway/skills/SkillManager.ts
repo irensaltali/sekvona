@@ -75,6 +75,7 @@ export class SkillManager {
     await fs.mkdir(dir, { recursive: true });
     const dest = path.join(dir, hash),
       tmp = dest + ".tmp";
+    if (await stat(dest)) return hash;
     await fs.writeFile(tmp, JSON.stringify(files), { mode: 0o600 });
     await fs.rename(tmp, dest);
     return hash;
@@ -89,7 +90,7 @@ export class SkillManager {
     }
     const base = await parent(t, want);
     const dest = path.join(base, safePart(skill.name));
-    const backup = path.join(base, ".sekvona-" + skill.id + "-previous");
+    const backup = path.join(path.dirname(base), ".sekvona-" + skill.id + "-previous");
     // Recover an interrupted directory swap before checking ownership.
     if ((await stat(backup)) && !(await stat(dest))) {
       if (!t.installed || digest(await readBundle(backup)) !== t.installed)
@@ -116,7 +117,7 @@ export class SkillManager {
     let stage: string | undefined;
     try {
       if (want) {
-        stage = await fs.mkdtemp(path.join(base, ".sekvona-stage-"));
+        stage = await fs.mkdtemp(path.join(path.dirname(base), ".sekvona-stage-"));
         const files: Bundle = JSON.parse(
           await fs.readFile(path.join(this.root, "packages", skill.version), "utf8"),
         );
@@ -144,6 +145,7 @@ export class SkillManager {
       }
       t.installed = want ? skill.version : undefined;
     } catch (e) {
+      if (stage) delete t.writing;
       if ((await stat(backup)) && !(await stat(dest))) await fs.rename(backup, dest);
       throw e;
     } finally {
@@ -163,6 +165,24 @@ export class SkillManager {
         }
         await this.save(id, skills);
       }
+  }
+  private async collectPackages() {
+    const dir = path.join(this.root, "packages");
+    if (!(await stat(dir))) return;
+    const live = new Set<string | undefined>();
+    for (const file of await fs.readdir(this.root)) {
+      if (!file.endsWith(".json")) continue;
+      for (const skill of await this.read(file.slice(0, -5))) {
+        live.add(skill.version);
+        live.add(skill.pending);
+        for (const t of skill.targets) {
+          live.add(t.installed);
+          live.add(t.writing);
+        }
+      }
+    }
+    for (const hash of await fs.readdir(dir))
+      if (/^[0-9a-f]{64}$/.test(hash) && !live.has(hash)) await fs.unlink(path.join(dir, hash));
   }
   private async check(s: Skill) {
     if (!s.github && !s.local) return;
@@ -203,6 +223,7 @@ export class SkillManager {
             await this.save(id, skills);
             await this.reconcile(id, skills);
           }
+        await this.collectPackages();
       }).catch((e) => console.warn("Skill refresh failed:", message(e)));
     void tick();
     this.timer = setInterval(() => void tick(), day);
@@ -223,7 +244,10 @@ export class SkillManager {
           s.targets = s.targets.filter((p) => p !== t);
           await this.save(id, skills);
         }
-      if (forget) await fs.rm(this.store(id), { force: true });
+      if (forget) {
+        await fs.rm(this.store(id), { force: true });
+        await this.collectPackages();
+      }
     });
   }
   command(id: string, c: SkillCommand) {
@@ -324,6 +348,7 @@ export class SkillManager {
             throw Error("Resolve target conflicts before removing this skill.");
           skills = skills.filter((s) => s.id !== c.id);
           await this.save(id, skills);
+          await this.collectPackages();
         }
       }
       const unmanaged: SkillsView["unmanaged"] = [];

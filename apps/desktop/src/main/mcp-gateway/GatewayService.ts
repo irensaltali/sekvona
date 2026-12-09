@@ -308,7 +308,15 @@ export class GatewayService {
     this.store = new ProjectConfigStore(path.join(root, "projects"));
     this.stateFile = path.join(root, "state.json");
     this.workspaces = new WorkspaceBindingStore(path.join(root, "workspaces.json"));
-    this.skills = new SkillManager(path.join(root, 'skills'), id => this.workspaces.listForProject(id).flatMap(b => b.agents.filter(a => Object.hasOwn(skillDirectories,a.agent)).map(a => ({directory:b.directory,agent:a.agent as SkillAgent}))));
+    this.skills = new SkillManager(path.join(root, "skills"), (id) =>
+      this.workspaces
+        .listForProject(id)
+        .flatMap((b) =>
+          b.agents
+            .filter((a) => Object.hasOwn(skillDirectories, a.agent))
+            .map((a) => ({ directory: b.directory, agent: a.agent as SkillAgent })),
+        ),
+    );
     this.vault = new GatewayVault(deps.vault, () => deps.onSecretsChanged?.());
     this.oauth = new OAuthManager(
       this.vault,
@@ -446,8 +454,8 @@ export class GatewayService {
   /** Shut down: tear down router sessions, runtime upstreams, bound servers. */
   async shutdown(): Promise<void> {
     // Stop the scheduler first so a tick cannot start a pass mid-teardown.
-    await this.skills.stop();
     this.stopAutoSync();
+    await this.skills.stop();
     await this.projectWork;
     await this.uploads;
     await this.stateWrites;
@@ -1279,24 +1287,38 @@ export class GatewayService {
 
   // ── local directories + agent configuration ─────────────────────────────
 
+  projectSkills(projectId: string, command: import("./skills/types.ts").SkillCommand) {
+    return this.sequence(async () => {
+      if (!this.configOf(projectId)) throw Error("Project not found.");
+      return this.skills.command(projectId, command);
+    }, false);
+  }
+
   /** Associate a directory with a project and install the selected agents. */
   async setDirectoryAgents(
     projectId: string,
     directory: string,
     agents: readonly import("./types.ts").AgentKind[],
   ): Promise<void> {
-    const canonical = await canonicalizeWorkspace(directory);
-    await this.skills.cleanup(projectId, t=>t.directory!==canonical || agents.includes(t.agent));
-    await this.agentConfigs.setDirectoryAgents(projectId, directory, agents);
-    this.deps.onBindingsChanged?.();
+    await this.sequence(async () => {
+      const canonical = await canonicalizeWorkspace(directory);
+      await this.skills.cleanup(
+        projectId,
+        (t) => t.directory !== canonical || agents.includes(t.agent),
+      );
+      await this.agentConfigs.setDirectoryAgents(projectId, directory, agents);
+      this.deps.onBindingsChanged?.();
+    }, false);
   }
 
   /** Unlink a directory, removing MultiZen's entries from its agent files. */
   async removeDirectory(projectId: string, directory: string): Promise<void> {
-    const canonical = await fs.realpath(directory).catch(()=>directory);
-    await this.skills.cleanup(projectId,t=>t.directory!==canonical);
-    await this.agentConfigs.removeDirectory(projectId, directory);
-    this.deps.onBindingsChanged?.();
+    await this.sequence(async () => {
+      const canonical = await fs.realpath(directory).catch(() => directory);
+      await this.skills.cleanup(projectId, (t) => t.directory !== canonical);
+      await this.agentConfigs.removeDirectory(projectId, directory);
+      this.deps.onBindingsChanged?.();
+    }, false);
   }
 
   /** Re-install a project into every associated directory. */
@@ -1342,7 +1364,11 @@ export class GatewayService {
         syncError: "Reconnect Cloud Sync to publish the deletion.",
       };
     }
-    try { await this.skills.cleanup(projectId,()=>false); } catch(e) { return { deleted:false, failures:[], syncError:String(e) }; }
+    try {
+      await this.skills.cleanup(projectId, () => false);
+    } catch (e) {
+      return { deleted: false, failures: [], syncError: String(e) };
+    }
     const failures = await this.agentConfigs.uninstallProject(projectId);
     if (failures.length > 0) return { deleted: false, failures };
 
@@ -1384,7 +1410,7 @@ export class GatewayService {
     retainRevision?: number,
     preserveConflicts = false,
   ): Promise<boolean> {
-    await this.skills.cleanup(projectId,()=>false,true);
+    await this.skills.cleanup(projectId, () => false, true);
     const existed = await this.store.remove(projectId as never);
     this.configs.delete(projectId);
     if (retainRevision !== undefined) {
