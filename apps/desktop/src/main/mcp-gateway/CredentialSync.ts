@@ -193,16 +193,21 @@ export class CredentialSync {
    * published, which is exactly the desired end state.
    */
   async enable(passphrase: string): Promise<CredentialPushOutcome> {
+    // Preserve the prior passphrase so we can restore it if the push fails,
+    // rather than clearing it and leaving the device in an inconsistent state.
+    const prior = await this.deps.vault.bundlePassphrase();
     await this.deps.vault.setBundlePassphrase(passphrase);
     let outcome: CredentialPushOutcome;
     try {
       outcome = await this.push();
     } catch (err) {
-      await this.deps.vault.clearBundlePassphrase();
+      if (prior !== null) await this.deps.vault.setBundlePassphrase(prior).catch(() => {});
+      else await this.deps.vault.clearBundlePassphrase().catch(() => {});
       throw err;
     }
     if (!outcome.pushed && outcome.reason !== "unchanged") {
-      await this.deps.vault.clearBundlePassphrase();
+      if (prior !== null) await this.deps.vault.setBundlePassphrase(prior);
+      else await this.deps.vault.clearBundlePassphrase();
     }
     return outcome;
   }
@@ -221,9 +226,11 @@ export class CredentialSync {
       CREDENTIALS_DOCUMENT,
       credentialsDocumentToJson({ version: 1, bundle: null }),
     );
-    await this.deps.vault.clearBundlePassphrase();
+    // Only clear the passphrase after a confirmed remote purge. Clearing first
+    // would leave ciphertext in the bucket with no way to remove it later.
     if (published === null) return { purged: false, reason: "not-syncing" };
     if (published.kind === "conflict") return { purged: false, reason: "conflict" };
+    await this.deps.vault.clearBundlePassphrase();
     return { purged: true };
   }
 
@@ -281,7 +288,11 @@ export class CredentialSync {
     const remoteByName = new Map(remoteEntries.map((entry) => [entry.name, entry.value]));
     // Local values normally win. OAuth grants rotate, so preserve a newer
     // remote grant even when this device still has a stale local copy.
+    // Also filter out entries for explicitly purged projects, so a purge wins
+    // even when this device holds the project locally.
     const currentLocal = local.filter((entry) => {
+      const pid = credentialProjectId(entry.name);
+      if (pid !== null && purge.has(pid)) return false;
       if (!entry.name.startsWith(CREDENTIAL_OAUTH_PREFIX)) return true;
       const remoteValue = remoteByName.get(entry.name);
       return remoteValue === undefined || oauthUpdatedAt(entry.value) >= oauthUpdatedAt(remoteValue);

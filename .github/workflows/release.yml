@@ -140,16 +140,56 @@ jobs:
           fi
       - run: yarn install --immutable
       - run: yarn brand:check
+      # Create an ephemeral keychain scoped to this build so the signing
+      # identity is never accessible to other processes on the shared runner
+      # and is unconditionally destroyed when the build finishes.
+      # Requires secrets: SEKVONA_CERT_P12_BASE64 (base64-encoded .p12) and
+      # SEKVONA_CERT_PASSWORD (import passphrase for the .p12).
+      - name: Create ephemeral signing keychain
+        if: matrix.platform == 'mac'
+        env:
+          CERT_P12_BASE64: ${{ secrets.SEKVONA_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.SEKVONA_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/build-${{ github.run_id }}-${{ matrix.arch }}.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 32)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          echo "$CERT_P12_BASE64" | base64 --decode -o "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN_PATH" \
+            -P "$CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
+          security set-key-partition-list -S apple-tool:,apple: -s \
+            -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          # Prepend the ephemeral keychain to the search list; keep others for
+          # tool certificates. The ephemeral keychain is first so codesign
+          # resolves the identity here rather than the system keychain.
+          security list-keychain -d user -s "$KEYCHAIN_PATH" \
+            $(security list-keychain -d user | xargs | tr -d '"')
+          rm -f "$RUNNER_TEMP/cert.p12"
+          printf 'KEYCHAIN_PATH=%s\nKEYCHAIN_PASSWORD=%s\n' \
+            "$KEYCHAIN_PATH" "$KEYCHAIN_PASSWORD" >> "$GITHUB_ENV"
       - name: Build Developer ID signed macOS installers and update feed
         if: matrix.platform == 'mac'
         env:
           SEKVONA_MAC_RELEASE: '1'
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
           CSC_NAME: ${{ vars.SEKVONA_DEVELOPER_ID_SHA1 }}
+          CSC_KEYCHAIN: ${{ env.KEYCHAIN_PATH }}
           RELEASE_ARCH: ${{ matrix.arch }}
         run: |
           yarn config set supportedArchitectures.cpu --json "[\"current\",\"$RELEASE_ARCH\"]"
           bash scripts/build-mac-distributable.sh "$RELEASE_ARCH"
+      - name: Delete ephemeral signing keychain
+        if: matrix.platform == 'mac' && always()
+        run: |
+          if [ -n "${KEYCHAIN_PATH:-}" ]; then
+            security list-keychain -d user -s \
+              $(security list-keychain -d user | grep -v "$KEYCHAIN_PATH" | xargs | tr -d '"') \
+              || true
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
       - name: Compile desktop
         if: matrix.platform != 'mac'
         run: yarn workspace @multizen/desktop exec electron-vite build
@@ -223,6 +263,19 @@ jobs:
         run: |
           VERSION="$(node -p "require('./apps/desktop/package.json').version")"
           node scripts/collect-release.mjs release-input release-assets "$VERSION"
+      - name: Verify release tag still points to expected commit
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          EXPECTED_SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          ACTUAL_SHA="$(git ls-remote origin "refs/tags/$RELEASE_TAG^{}" 2>/dev/null | awk '{print $1}' || true)"
+          if [ -z "$ACTUAL_SHA" ]; then
+            ACTUAL_SHA="$(git ls-remote origin "refs/tags/$RELEASE_TAG" | awk '{print $1}')"
+          fi
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "::error::Release tag $RELEASE_TAG moved: expected $EXPECTED_SHA but found $ACTUAL_SHA. Aborting to prevent publishing binaries for wrong commit."
+            exit 1
+          fi
       - name: Publish complete release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

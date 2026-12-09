@@ -22,9 +22,10 @@ export interface QuiescenceDriver {
   isRunning(profileId: string): boolean;
   /**
    * Count of OS processes still holding a `--user-data-dir` under the given
-   * absolute profile data dir. 0 means quiescent.
+   * absolute profile data dir. 0 means quiescent. null means the scan failed
+   * and quiescence cannot be established.
    */
-  countProcessesUsingDataDir(dataDir: string): Promise<number>;
+  countProcessesUsingDataDir(dataDir: string): Promise<number | null>;
 }
 
 export interface ProfileQuiescenceGuardOptions {
@@ -46,6 +47,9 @@ export class ProfileQuiescenceGuard implements QuiescenceGuard {
       return { quiescent: true };
     }
     const lingering = await this.opts.driver.countProcessesUsingDataDir(dataDir);
+    if (lingering === null) {
+      return { quiescent: false, reason: "process scan failed; cannot confirm quiescence" };
+    }
     if (lingering > 0) {
       return {
         quiescent: false,

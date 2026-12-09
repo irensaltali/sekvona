@@ -30,7 +30,12 @@ export function createHttpTransportFactory(): HttpTransportFactory {
       throw new Error("OAuth MCP endpoints must use HTTPS or a loopback HTTP URL.");
     }
     const inner = new StreamableHTTPClientTransport(endpoint, {
-      requestInit: { headers: { ...spec.headers } },
+      requestInit: {
+        headers: { ...spec.headers },
+        // Reject redirects: a redirect could send Authorization or Mcp-Session-Id
+        // headers to a different origin than the one the user configured.
+        redirect: "error",
+      },
       ...(spec.authProvider !== undefined ? { authProvider: spec.authProvider } : {}),
       ...(spec.fetch !== undefined ? { fetch: spec.fetch as never } : {}),
     });

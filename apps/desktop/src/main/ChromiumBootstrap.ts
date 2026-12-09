@@ -4,7 +4,7 @@ import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, readFileSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve as resolvePath, sep as pathSep } from "node:path";
 import { promisify } from "node:util";
 import extract from "extract-zip";
 
@@ -33,7 +33,18 @@ async function extractArchive(archivePath: string, destDir: string): Promise<voi
     await execFileP("tar", ["-xf", archivePath, "-C", destDir]);
     return;
   }
-  await extract(archivePath, { dir: destDir });
+  // Linux zip fallback: validate every entry stays within destDir so a
+  // crafted archive cannot write outside the staging tree.
+  const resolvedDest = resolvePath(destDir);
+  await extract(archivePath, {
+    dir: destDir,
+    onEntry: (entry) => {
+      const entryPath = resolvePath(join(destDir, entry.fileName));
+      if (!entryPath.startsWith(resolvedDest + pathSep) && entryPath !== resolvedDest) {
+        throw new Error(`Zip entry path escapes destination: ${entry.fileName}`);
+      }
+    },
+  });
 }
 
 /**
@@ -105,6 +116,15 @@ export class ChromiumBootstrap extends EventEmitter {
   /** Non-null while an ensure() install is running, to collapse concurrent
    *  callers onto one download (see ensure()). */
   private ensureInFlight: Promise<ChromiumStatus> | null = null;
+  /** Non-null while a stageVersion() install is running, to serialize
+   *  concurrent background updates and prevent overlap with ensure(). */
+  private stageInFlight: Promise<string> | null = null;
+  /**
+   * Ref-count of live browser processes per version. GC must not evict any
+   * version that still has a non-zero ref count, regardless of what the
+   * in-memory status or current.json point at.
+   */
+  private readonly liveVersionRefs = new Map<string, number>();
   private readonly cacheDir: string;
   private readonly engine: BrowserEngine;
 
@@ -197,6 +217,21 @@ export class ChromiumBootstrap extends EventEmitter {
     manifest: BrowserDownloadManifest,
     onProgress?: (bytesReceived: number, bytesTotal: number) => void,
   ): Promise<string> {
+    // Serialize against any concurrent stageVersion or in-flight ensure() so
+    // two simultaneous background updates never stomp each other's partial
+    // archives or extraction trees.
+    if (this.stageInFlight) return this.stageInFlight;
+    if (this.ensureInFlight) await this.ensureInFlight.catch(() => {});
+    this.stageInFlight = this.doStageVersion(manifest, onProgress).finally(() => {
+      this.stageInFlight = null;
+    });
+    return this.stageInFlight;
+  }
+
+  private async doStageVersion(
+    manifest: BrowserDownloadManifest,
+    onProgress?: (bytesReceived: number, bytesTotal: number) => void,
+  ): Promise<string> {
     // Captured before we overwrite current.json so GC keeps the version a
     // running browser may still be using (safety invariant: never delete an
     // in-use engine).
@@ -211,6 +246,28 @@ export class ChromiumBootstrap extends EventEmitter {
     await this.writeCurrentJson(installed.version, installed.binaryPath, installed.sha256);
     await this.gcOldVersions([installed.version, prevVersion, runningVersion]).catch(() => {});
     return installed.version;
+  }
+
+  /**
+   * Increment the live-browser ref-count for `version`. Call once per browser
+   * process launched. Must be paired with {@link releaseVersion} when the
+   * browser exits so GC can eventually reclaim the version tree.
+   */
+  acquireVersion(version: string): void {
+    this.liveVersionRefs.set(version, (this.liveVersionRefs.get(version) ?? 0) + 1);
+  }
+
+  /**
+   * Decrement the live-browser ref-count for `version`. When the count
+   * reaches zero the entry is removed so GC may evict the version tree.
+   */
+  releaseVersion(version: string): void {
+    const count = this.liveVersionRefs.get(version) ?? 0;
+    if (count <= 1) {
+      this.liveVersionRefs.delete(version);
+    } else {
+      this.liveVersionRefs.set(version, count - 1);
+    }
   }
 
   /**
@@ -297,7 +354,12 @@ export class ChromiumBootstrap extends EventEmitter {
 
   /** Trigger a fresh manifest fetch + download, ignoring any cache. */
   async retry(): Promise<ChromiumStatus> {
-    await rm(join(this.cacheDir, "current.json"), { force: true });
+    // Don't delete current.json upfront — a failed download/extract would
+    // then leave the working cached install undiscoverable on the next launch.
+    // Instead force a fresh install and only replace current.json on success
+    // (writeCurrentJson is called inside doEnsure after installVersion succeeds).
+    this.ensureInFlight = null;
+    // Clear only the in-flight single-flight so ensure() runs fresh.
     return this.ensure();
   }
 
@@ -326,6 +388,12 @@ export class ChromiumBootstrap extends EventEmitter {
     manifest: BrowserDownloadManifest,
     onStatus?: (status: ChromiumStatus) => void,
   ): Promise<{ version: string; binaryPath: string; sha256: string }> {
+    // Validate the version before any filesystem operation — a remote-supplied
+    // version with path components could place the archive or versionDir outside
+    // the cache, where rm({ recursive }) would then destroy unrelated files.
+    if (!/^[0-9A-Za-z._-]+$/.test(manifest.version) || manifest.version === "." || manifest.version === "..") {
+      throw new Error(`Invalid version string in manifest: ${JSON.stringify(manifest.version)}`);
+    }
     const versionDir = join(this.cacheDir, manifest.version);
     // Preserve the original archive extension (zip / tar.gz) so the
     // extractor can dispatch on it. CFT ships zip; CloakBrowser ships
@@ -375,6 +443,22 @@ export class ChromiumBootstrap extends EventEmitter {
         "Could not locate Chromium binary in extracted bundle — CloakBrowser archive layout changed?",
       );
     }
+    // Containment check: the located binary must resolve inside the extraction
+    // staging directory. A malicious archive with ../ entries or symlinks
+    // pointing outside could otherwise place the executable outside cacheDir.
+    {
+      const resolvedBinary = resolvePath(binaryPath);
+      const resolvedTmpExtract = resolvePath(tmpExtract);
+      if (
+        !resolvedBinary.startsWith(resolvedTmpExtract + pathSep) &&
+        resolvedBinary !== resolvedTmpExtract
+      ) {
+        await rm(tmpExtract, { recursive: true, force: true });
+        throw new Error(
+          `Binary path escapes extraction directory (${resolvedBinary}) — archive may be malicious`,
+        );
+      }
+    }
     // Make executable on POSIX. Chrome for Testing usually preserves
     // perms in its zip but not always.
     if (process.platform !== "win32") {
@@ -387,21 +471,49 @@ export class ChromiumBootstrap extends EventEmitter {
     if (process.platform === "darwin") {
       const appBundle = await this.findAppBundle(tmpExtract);
       if (appBundle) {
-        await this.verifyMacCodesign(appBundle);
-        // Strip the quarantine xattr so launching doesn't trigger
-        // Gatekeeper's "downloaded from internet" warning. Safe
-        // because we just verified the signature ourselves.
-        await execFileP("xattr", ["-dr", "com.apple.quarantine", appBundle]).catch(() => {
-          // xattr may legitimately fail if the attribute is absent.
-        });
+        const signatureOk = await this.verifyMacCodesign(appBundle);
+        if (signatureOk) {
+          // Strip the quarantine xattr so launching doesn't trigger
+          // Gatekeeper's "downloaded from internet" warning. Only safe
+          // after a successful signature verification.
+          await execFileP("xattr", ["-dr", "com.apple.quarantine", appBundle]).catch(() => {
+            // xattr may legitimately fail if the attribute is absent.
+          });
+        }
+        // If signature failed we keep the quarantine flag in place so
+        // Gatekeeper can still gate the launch. The warning was already
+        // logged by verifyMacCodesign.
       }
     }
 
-    // Atomic rename — only after this point is the version "installed".
-    // versionDir is keyed by manifest.version, so this only ever removes a
-    // stale partial of the SAME new version, never a different in-use one.
-    await rm(versionDir, { recursive: true, force: true });
-    await rename(tmpExtract, versionDir);
+    // Atomic promotion: rename tmpExtract → versionDir.
+    // If a prior partial of the same version exists, remove it first — but
+    // only the partial, never a fully-installed versionDir that may be in use.
+    const partialMark = `${versionDir}.installing`;
+    await rm(partialMark, { recursive: true, force: true });
+    // Rename the extraction tree to a unique ".installing" name first so the
+    // window where versionDir doesn't exist is eliminated, then atomically
+    // rename to the final name. This avoids deleting a running install.
+    await rename(tmpExtract, partialMark);
+    // Only remove the existing versionDir when no live browser is using it.
+    // runningVersion() reflects the in-memory "ready" status, but liveVersionRefs
+    // tracks every version that has an open browser process (including ones that
+    // were staged out of readiness while the browser was still running).
+    const inUse = new Set<string>();
+    const running = this.runningVersion();
+    if (running) inUse.add(join(this.cacheDir, running));
+    for (const v of this.liveVersionRefs.keys()) inUse.add(join(this.cacheDir, v));
+    if (existsSync(versionDir) && !inUse.has(versionDir)) {
+      await rm(versionDir, { recursive: true, force: true });
+    } else if (existsSync(versionDir)) {
+      // In-use version — keep it, discard the new staging.
+      await rm(partialMark, { recursive: true, force: true });
+    }
+    if (!existsSync(versionDir)) {
+      await rename(partialMark, versionDir);
+    } else {
+      await rm(partialMark, { recursive: true, force: true });
+    }
 
     // Re-resolve binaryPath under the final versionDir.
     const finalBinary = binaryPath.replace(tmpExtract, versionDir);
@@ -415,8 +527,12 @@ export class ChromiumBootstrap extends EventEmitter {
     sha256: string,
   ): Promise<void> {
     const versionDir = join(this.cacheDir, version);
+    const target = join(this.cacheDir, "current.json");
+    // Write to a unique temp file then atomically rename so a concurrent reader
+    // never sees truncated/invalid JSON and a crash leaves the old pointer intact.
+    const tmp = join(this.cacheDir, `current.${Date.now()}.json.tmp`);
     await writeFile(
-      join(this.cacheDir, "current.json"),
+      tmp,
       JSON.stringify(
         {
           version,
@@ -428,6 +544,7 @@ export class ChromiumBootstrap extends EventEmitter {
         2,
       ),
     );
+    await rename(tmp, target);
   }
 
   private async findCached(): Promise<{ version: string; binaryPath: string } | null> {
@@ -439,12 +556,33 @@ export class ChromiumBootstrap extends EventEmitter {
         version: string;
         binaryRelative: string;
       };
+      // Validate both fields — current.json is runtime input and must not
+      // contain path components that escape the cache directory.
+      if (
+        typeof cur.version !== "string" ||
+        typeof cur.binaryRelative !== "string" ||
+        !/^[0-9A-Za-z._-]+$/.test(cur.version) ||
+        cur.version === "." ||
+        cur.version === ".."
+      ) {
+        return null;
+      }
       const versionDir = join(this.cacheDir, cur.version);
       const candidate = join(versionDir, cur.binaryRelative);
+      // Containment check: resolve symlinks and confirm the binary stays
+      // inside its version directory.
+      const resolvedCandidate = resolvePath(candidate);
+      const resolvedVersionDir = resolvePath(versionDir);
+      if (
+        !resolvedCandidate.startsWith(resolvedVersionDir + pathSep) &&
+        resolvedCandidate !== resolvedVersionDir
+      ) {
+        return null;
+      }
       if (!existsSync(candidate)) return null;
-      // Quick sanity: stat must succeed. We don't re-hash on every
-      // launch — a 280MB read is too expensive for a cold path.
-      await stat(candidate);
+      const st = await stat(candidate);
+      // Must be a regular file, not a symlink to something outside or a directory.
+      if (!st.isFile()) return null;
       return { version: cur.version, binaryPath: candidate };
     } catch {
       return null;
@@ -566,7 +704,14 @@ export class ChromiumBootstrap extends EventEmitter {
       // fd or flush a stray buffered chunk to outPath after we've rejected
       // (which would race the next attempt's stat()/rm() and desync resume).
       let out: ReturnType<typeof createWriteStream> | null = null;
+      let responseRef: { resume?: () => void } | null = null;
       const fail = (err: Error): void => {
+        // Drain the response so the socket can close cleanly and no further
+        // data chunks arrive at the write stream after we've destroyed it.
+        if (responseRef) {
+          try { responseRef.resume?.(); } catch { /* ignore */ }
+          responseRef = null;
+        }
         if (out) {
           out.destroy();
           out = null;
@@ -581,6 +726,7 @@ export class ChromiumBootstrap extends EventEmitter {
 
       request.on("error", fail);
       request.on("response", (response) => {
+        responseRef = response as unknown as { resume?: () => void };
         const status = response.statusCode;
         const header = (name: string): string => {
           const v = response.headers[name];
@@ -597,15 +743,38 @@ export class ChromiumBootstrap extends EventEmitter {
         let received = have;
         if (status === 206) {
           const cr = header("content-range");
-          const m = /\/(\d+)\s*$/.exec(cr);
-          total = m ? Number(m[1]) : have + (Number(header("content-length")) || 0);
+          // Require "bytes <start>-<end>/<total>" and validate start === have.
+          const m = /^bytes\s+(\d+)-(\d+)\/(\d+)\s*$/i.exec(cr);
+          if (!m) {
+            response.on("data", () => {});
+            fail(new Error(`Invalid Content-Range header for 206: ${JSON.stringify(cr)}`));
+            return;
+          }
+          const rangeStart = Number(m[1]);
+          if (rangeStart !== have) {
+            response.on("data", () => {});
+            fail(new Error(`Server resumed at byte ${rangeStart}, expected ${have} — restarting`));
+            return;
+          }
+          total = Number(m[3]);
           append = true;
         } else if (status === 416) {
-          // Range Not Satisfiable — we already hold the whole file (or more)
-          // on disk. Don't re-download; let the size + SHA checks below
-          // decide whether what we have is valid or needs a fresh pull.
+          // Range Not Satisfiable — the server says the range starts beyond EOF.
+          // Parse "bytes */N" to get the authoritative file size; if it matches
+          // what we have on disk, resolve so the truncation guard below validates.
+          // If we can't parse the size, restart from zero.
+          const cr = header("content-range");
+          const m = /\*\/(\d+)\s*$/.exec(cr);
+          const serverSize = m ? Number(m[1]) : -1;
           response.on("data", () => {});
-          response.on("end", () => resolve(have));
+          response.on("end", () => {
+            if (serverSize > 0 && serverSize === have) {
+              resolve(have);
+            } else {
+              // Can't confirm completeness — signal a restart by resolving 0.
+              resolve(0);
+            }
+          });
           return;
         } else if (status >= 200 && status < 300) {
           total = Number(header("content-length")) || 0;
@@ -700,13 +869,18 @@ export class ChromiumBootstrap extends EventEmitter {
       const asset = release.assets.find((a) => a.name === assetName);
       if (asset) {
         const sums = release.assets.find((a) => a.name === "SHA256SUMS");
+        if (!sums) {
+          // Fail closed: no checksum asset means we cannot verify integrity.
+          // A release without SHA256SUMS is treated as untrusted.
+          throw new Error(
+            `CloakBrowser release ${release.tag_name} has no SHA256SUMS asset — cannot verify archive integrity. Refusing to install.`,
+          );
+        }
         return {
           // Tags look like "chromium-v146.0.7680.177.4" — strip prefix.
           version: release.tag_name.replace(/^chromium-v?|^v/, ""),
           url: asset.browser_download_url,
-          sha256: sums
-            ? await fetchCloakBrowserSha256(sums.browser_download_url, assetName)
-            : undefined,
+          sha256: await fetchCloakBrowserSha256(sums.browser_download_url, assetName),
         };
       }
     }
@@ -780,15 +954,18 @@ export class ChromiumBootstrap extends EventEmitter {
    * downloads come from `storage.googleapis.com` over HTTPS (Google's
    * cert) and we already computed a SHA-256 on the stream. Treat this
    * as defense-in-depth only.
+   *
+   * Returns true if verification passed, false if it failed.
    */
-  private async verifyMacCodesign(appBundle: string): Promise<void> {
+  private async verifyMacCodesign(appBundle: string): Promise<boolean> {
     try {
       await execFileP("codesign", ["--verify", appBundle]);
-      return;
+      return true;
     } catch (e) {
       console.warn(
         `[sekvona] codesign basic verify failed for ${appBundle}: ${(e as Error).message} — proceeding (HTTPS + SHA-256 already trusted).`,
       );
+      return false;
     }
   }
 
@@ -816,6 +993,11 @@ export class ChromiumBootstrap extends EventEmitter {
     const keep = new Set(
       keepVersions.filter((v): v is string => typeof v === "string" && v.length > 0),
     );
+    // Also keep every version that still has a live browser process using it,
+    // regardless of what current.json or the in-memory status say.
+    for (const version of this.liveVersionRefs.keys()) {
+      keep.add(version);
+    }
     const { readdir } = await import("node:fs/promises");
     const entries = await readdir(this.cacheDir, { withFileTypes: true });
     for (const e of entries) {

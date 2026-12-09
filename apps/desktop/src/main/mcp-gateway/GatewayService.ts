@@ -411,8 +411,12 @@ export class GatewayService {
     await this.store.init();
     await this.workspaces.load();
     await this.loadState();
-    for (const ledger of Object.values(this.state.ledgers)) {
-      for (const edit of Object.values(ledger.pending)) {
+    // Only replay pending installs for the active target's ledger. Replaying
+    // other targets' ledgers would write stale configs to the local store.
+    const activeLedgerKey = this.state.target ?? "unconfigured";
+    const activeLedger = this.state.ledgers[activeLedgerKey];
+    if (activeLedger) {
+      for (const edit of Object.values(activeLedger.pending)) {
         if (!edit.installLocally) continue;
         await this.store.save(parseProjectConfig(edit.config));
         edit.installLocally = false;
@@ -526,9 +530,11 @@ export class GatewayService {
   ): Promise<DocumentPublishResult | null> {
     const docs = this.documents;
     if (!docs) return null;
+    const targetBefore = this.state.target;
     const slot = this.documentSlot(scope, name);
     const next = (this.state.documentRevisions[slot] ?? 0) + 1;
     const result = await docs.publish(scope, name, value, next);
+    if (this.state.target !== targetBefore) return null;
     if (result.kind === "published") {
       this.state.documentRevisions[slot] = result.revision;
       await this.saveState();
@@ -549,7 +555,9 @@ export class GatewayService {
   ): Promise<DocumentPublishResult | null> {
     const docs = this.documents;
     if (!docs) return null;
+    const targetBefore = this.state.target;
     const result = await docs.replaceCurrent(scope, name, value);
+    if (this.state.target !== targetBefore) return null;
     const slot = this.documentSlot(scope, name);
     this.state.documentRevisions[slot] =
       result.kind === "published" ? result.revision : result.remoteRevision;
@@ -571,7 +579,9 @@ export class GatewayService {
   ): Promise<DocumentReadResult<T> | null> {
     const docs = this.documents;
     if (!docs || !this.sync) return null;
+    const targetBefore = this.state.target;
     const registry = await this.sync.fetchTrustRegistry();
+    if (this.state.target !== targetBefore) return null;
     if (!registry) return null;
     const slot = this.documentSlot(scope, name, options.deviceId);
     const last = options.expectFresh === false ? 0 : (this.state.documentRevisions[slot] ?? 0);
@@ -579,9 +589,13 @@ export class GatewayService {
       ...(options.deviceId !== undefined ? { deviceId: options.deviceId } : {}),
       lastAppliedRevision: last,
     });
+    if (this.state.target !== targetBefore) return null;
     if (result.kind === "loaded") {
-      this.state.documentRevisions[slot] = result.document.revision;
-      await this.saveState();
+      // Only advance the floor monotonically — never lower it on a re-read.
+      if (result.document.revision > (this.state.documentRevisions[slot] ?? 0)) {
+        this.state.documentRevisions[slot] = result.document.revision;
+        await this.saveState();
+      }
     }
     return result;
   }
@@ -729,8 +743,6 @@ export class GatewayService {
         if (local) this.state.ledgers[target] = local;
         delete this.state.ledgers.unconfigured;
       }
-      this.state.target = target;
-      await this.saveState();
     }
     if (!mats) {
       this.sync = null;
@@ -740,7 +752,7 @@ export class GatewayService {
     }
     const signingKey = await this.vault.getOrCreateSigningKey();
     const saltHex = await this.vault.getOrCreateSaltHex();
-    this.sync = new GatewaySyncBridge({
+    const newSync = new GatewaySyncBridge({
       store: mats.store,
       controlPrefix: mats.controlPrefix,
       password: mats.password,
@@ -750,13 +762,20 @@ export class GatewayService {
     // The document store shares the same bucket, password, salt and signing key
     // as project sync, so settings/bindings/credentials inherit every guarantee
     // the project channel already has instead of re-deriving them.
-    this.documents = new SyncedDocumentStore({
+    const newDocuments = new SyncedDocumentStore({
       store: mats.store,
       controlPrefix: mats.controlPrefix,
       password: mats.password,
       saltHex,
       signingKey,
     });
+    // Atomically commit: update target key then swap bridges together.
+    if (target && this.state.target !== target) {
+      this.state.target = target;
+      await this.saveState();
+    }
+    this.sync = newSync;
+    this.documents = newDocuments;
     this.syncStatus = { ...this.syncStatus, ready: true };
     // If this device is not an entry in the registry it cannot publish anything,
     // and an admin on another device has no way to discover it. Announce so the
@@ -915,6 +934,7 @@ export class GatewayService {
         this.configs.set(applied.projectId, applied.config);
         this.state.revisions[applied.projectId] = applied.revision;
         delete this.state.quarantine[applied.projectId];
+        await this.agentConfigs.reconcileProject(applied.projectId).catch(() => undefined);
       }
       // Deletions made on another device. Local cleanup runs BEFORE the project
       // is forgotten, so agent config files never keep entries for a project that
@@ -1552,6 +1572,31 @@ export class GatewayService {
       return;
     }
 
+    // "keep theirs": verify the winner is installed locally before clearing records.
+    // The sync pass that created the conflict record installs the winner, but it may
+    // not have committed if the pass was interrupted. Re-verify and re-apply now.
+    const latest = records[records.length - 1]!;
+    if (latest.winnerHash) {
+      const current = this.configs.get(projectId);
+      if (!current || hashConfig(current) !== latest.winnerHash) {
+        // Winner not yet installed — fetch and apply it now.
+        const bridge = this.sync;
+        if (bridge) {
+          const verified = await bridge.inspect(projectId).catch(() => null);
+          const head = verified?.applied.find((p) => p.projectId === projectId);
+          if (head && hashConfig(head.config) === latest.winnerHash) {
+            await this.store.save(head.config);
+            await this.pruneOAuthForConfigChange(this.configs.get(projectId), head.config);
+            this.configs.set(projectId, head.config);
+            this.state.revisions[projectId] = head.revision;
+            await this.agentConfigs.reconcileProject(projectId).catch(() => undefined);
+          } else {
+            // Cannot confirm winner — leave records in place for retry.
+            throw new Error("Cannot confirm the winning revision; retry Cloud Sync first.");
+          }
+        }
+      }
+    }
     delete this.state.conflicts[projectId];
     await this.saveState();
   }
@@ -1925,6 +1970,21 @@ export class GatewayService {
       await this.oauth.authorize(projectId, actual, project.browserProfileId, true, true);
     } catch (error) {
       throw new Error(oauthFailure(error));
+    }
+    // The authorize flow is async and can outlive config changes. Verify the
+    // project and server binding are still the same before committing the grant.
+    const projectNow = this.configs.get(projectId);
+    const serverNow = projectNow?.servers.find((item) => item.id === serverId);
+    if (
+      !projectNow ||
+      !serverNow ||
+      serverNow.transport !== "streamable-http" ||
+      serverNow.auth !== "oauth" ||
+      serverNow.url !== server.url ||
+      projectNow.browserProfileId !== project.browserProfileId
+    ) {
+      this.oauth.discardExcept(projectId, serverId, undefined);
+      throw new Error("Project or server configuration changed during OAuth sign-in; please retry.");
     }
     const { stdioFactory, httpFactory, baseEnv } = this.runtime.launchPlumbing;
     const provider = this.oauth.providerFor(projectId, actual);

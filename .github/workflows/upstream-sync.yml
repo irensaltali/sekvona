@@ -16,6 +16,7 @@ jobs:
         with:
           ref: development
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: '24'

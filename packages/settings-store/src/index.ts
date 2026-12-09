@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { BrowserEngine } from "@multizen/types";
@@ -237,6 +237,9 @@ const DEFAULTS: AppSettings = {
 export class SettingsStore {
   private readonly jsonPath: string;
   private cache: AppSettings | null = null;
+  // Serializes the entire read–modify–write cycle in update() so two concurrent
+  // callers cannot both capture the same `current` before either persists.
+  private updateChain: Promise<AppSettings> = Promise.resolve({} as AppSettings);
 
   constructor(jsonPath: string) {
     this.jsonPath = jsonPath;
@@ -250,7 +253,12 @@ export class SettingsStore {
     if (existsSync(this.jsonPath)) {
       try {
         const txt = readFileSync(this.jsonPath, "utf8");
-        raw = JSON.parse(txt) as Partial<AppSettings>;
+        // JSON.parse("null") returns null — accept only a non-null, non-array
+        // plain object so a corrupt file cannot produce unexpected types.
+        const parsed: unknown = JSON.parse(txt);
+        if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+          raw = parsed as Partial<AppSettings>;
+        }
       } catch {
         raw = {};
       }
@@ -297,9 +305,10 @@ export class SettingsStore {
     if (!hadSync || hadLegacyUsageReporting) {
       // Best-effort persist of the freshly-minted identity / scrubbed file;
       // ignore write errors (read-only FS shouldn't block startup — identity
-      // re-mints next launch).
+      // re-mints next launch). Write via tmp+rename so a crash mid-write cannot
+      // leave the destination file half-written.
       try {
-        writeFileSync(this.jsonPath, JSON.stringify(merged, null, 2), "utf8");
+        this.writeAtomic(JSON.stringify(merged, null, 2));
       } catch {
         /* ignore */
       }
@@ -308,20 +317,53 @@ export class SettingsStore {
   }
 
   async update(patch: Partial<AppSettings>): Promise<AppSettings> {
-    const current = await this.load();
-    const next = { ...current, ...patch };
-    // Defensive: the anonymous usage heartbeat was removed. Never let a legacy
-    // `usageReporting` key (from an old caller or persisted file) re-enter the
-    // normalized object or get written back to disk.
-    delete (next as unknown as Record<string, unknown>).usageReporting;
-    // Deep-merge sync so a partial `{ sync: { workerUrl } }` patch preserves
-    // the rest of the sync config (and never loses the device identity).
-    if (patch.sync) {
-      next.sync = normalizeSync({ ...current.sync, ...patch.sync });
+    // Serialize the entire read–merge–persist cycle so two concurrent callers
+    // cannot both capture the same `current` before either resumes after `await`.
+    const queued = this.updateChain.then(async () => {
+      const current = await this.load();
+      const next = { ...current, ...patch };
+      // Defensive: the anonymous usage heartbeat was removed. Never let a legacy
+      // `usageReporting` key (from an old caller or persisted file) re-enter the
+      // normalized object or get written back to disk.
+      delete (next as unknown as Record<string, unknown>).usageReporting;
+      // Deep-merge sync so a partial `{ sync: { workerUrl } }` patch preserves
+      // the rest of the sync config (and never loses the device identity).
+      if (patch.sync) {
+        // Guard the permanent device id: strip it from the incoming patch so a
+        // caller cannot overwrite it (non-empty value) or trigger a re-mint
+        // (empty / missing value). Always keep the existing identity.
+        const { deviceId: _ignored, ...syncPatch } = patch.sync as Partial<SyncConfig>;
+        next.sync = normalizeSync({ ...current.sync, ...syncPatch });
+      }
+      this.cache = next;
+      // Write via tmp+rename so a crash or disk-full error cannot truncate the
+      // existing file before the new content is fully written.
+      this.writeAtomic(JSON.stringify(next, null, 2));
+      return next;
+    });
+    // Keep the chain alive even if this update rejects so future updates still run.
+    this.updateChain = queued.then(
+      (v) => v,
+      () => this.cache ?? ({} as AppSettings),
+    );
+    return queued;
+  }
+
+  /**
+   * Atomically persist `content` to `this.jsonPath` by writing to a unique temp
+   * file first and then renaming. A crash between the write and rename leaves the
+   * old file intact; a crash after rename is safe because rename is atomic on
+   * POSIX systems (and effectively so on Windows since Node 12+).
+   */
+  private writeAtomic(content: string): void {
+    const tmp = `${this.jsonPath}.tmp.${process.pid}.${Date.now()}`;
+    try {
+      writeFileSync(tmp, content, "utf8");
+      renameSync(tmp, this.jsonPath);
+    } catch (err) {
+      try { unlinkSync(tmp); } catch { /* ignore cleanup failure */ }
+      throw err;
     }
-    this.cache = next;
-    writeFileSync(this.jsonPath, JSON.stringify(next, null, 2), "utf8");
-    return next;
   }
 }
 

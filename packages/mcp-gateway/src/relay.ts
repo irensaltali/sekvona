@@ -178,15 +178,19 @@ export class RelaySession {
     try {
       await this.upstream.send(forwarded, { relatedRequestId: upstreamId });
     } catch (err) {
-      this.clientRequests.delete(this.key(upstreamId));
-      this.clientToUpstream.delete(this.key(req.id));
-      await this.client.deliver(
-        errorResponse(
-          req.id,
-          JSON_RPC.INTERNAL_ERROR,
-          `Upstream send failed: ${(err as Error).message}`,
-        ),
-      );
+      // Only clean up and send an error if the request is still pending. It may
+      // have already been replied to, cancelled, or claimed by shutdown.
+      if (this.clientRequests.has(this.key(upstreamId))) {
+        this.clientRequests.delete(this.key(upstreamId));
+        this.clientToUpstream.delete(this.key(req.id));
+        await this.client.deliver(
+          errorResponse(
+            req.id,
+            JSON_RPC.INTERNAL_ERROR,
+            `Upstream send failed: ${(err as Error).message}`,
+          ),
+        );
+      }
     }
   }
 
@@ -312,24 +316,34 @@ export class RelaySession {
    * Close the session. Every outstanding client request is answered with a
    * cancellation error, and every outstanding server request is answered
    * upstream with NO_ELIGIBLE_CLIENT so neither side is left hanging. Idempotent.
+   *
+   * Maps are snapshotted and cleared atomically at entry so that a delivery
+   * failure mid-way cannot leave residual entries that block future calls to
+   * close() from finishing cleanup (closed=true makes close() a no-op after
+   * the first call).
    */
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
 
-    for (const pending of this.clientRequests.values()) {
-      await this.client.deliver(
-        errorResponse(pending.clientId, MCP_ERROR.REQUEST_CANCELLED, "Session closed"),
-      );
-    }
+    // Snapshot and clear atomically so a delivery failure cannot leave maps
+    // in a partially-drained state.
+    const clientPending = [...this.clientRequests.values()];
+    const serverPending = [...this.serverRequests.values()];
     this.clientRequests.clear();
     this.clientToUpstream.clear();
-
-    for (const pending of this.serverRequests.values()) {
-      await this.upstream.send(
-        errorResponse(pending.upstreamId, MCP_ERROR.NO_ELIGIBLE_CLIENT, "Session closed"),
-      );
-    }
     this.serverRequests.clear();
+
+    for (const pending of clientPending) {
+      await Promise.resolve(
+        this.client.deliver(errorResponse(pending.clientId, MCP_ERROR.REQUEST_CANCELLED, "Session closed")),
+      ).catch(() => undefined);
+    }
+
+    for (const pending of serverPending) {
+      await Promise.resolve(
+        this.upstream.send(errorResponse(pending.upstreamId, MCP_ERROR.NO_ELIGIBLE_CLIENT, "Session closed")),
+      ).catch(() => undefined);
+    }
   }
 }

@@ -415,8 +415,6 @@ export class S3ConditionalObjectStore implements ConditionalObjectStore {
       }
       keys.push(k);
     }
-    // S3 reports truncation via IsTruncated + NextContinuationToken. Treat any
-    // non-empty token as "more pages"; normalize everything else to null.
     const truncated = output.IsTruncated === true;
     const token = output.NextContinuationToken;
     const nextContinuationToken =

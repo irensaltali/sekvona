@@ -143,13 +143,22 @@ function decodePayload(v: unknown): CryptoEnvelope {
     header: {
       v: h.v as CryptoEnvelope["header"]["v"],
       alg: h.alg as CryptoEnvelope["header"]["alg"],
-      kdf: {
-        algorithm: kdf.algorithm as "scrypt",
-        n: kdf.n as number,
-        r: kdf.r as number,
-        p: kdf.p as number,
-        keyLenBytes: kdf.keyLenBytes as number,
-      },
+      kdf:
+        kdf.algorithm === "argon2id"
+          ? {
+              algorithm: "argon2id" as const,
+              memoryKib: kdf.memoryKib as number,
+              iterations: kdf.iterations as number,
+              parallelism: kdf.parallelism as number,
+              keyLenBytes: kdf.keyLenBytes as number,
+            }
+          : {
+              algorithm: kdf.algorithm as "scrypt",
+              n: kdf.n as number,
+              r: kdf.r as number,
+              p: kdf.p as number,
+              keyLenBytes: kdf.keyLenBytes as number,
+            },
       saltHex: h.saltHex as string,
       nonceHex: h.nonceHex as string,
       context: h.context as string,

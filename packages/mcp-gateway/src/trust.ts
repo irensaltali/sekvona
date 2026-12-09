@@ -169,8 +169,12 @@ export async function signTrustRegistry(
  * its signer must appear in its own entries as `trusted` with a public key that
  * validates the signature. This bootstraps trust from a device the operator has
  * chosen to seed.
+ *
+ * @param pinnedKeyHex - If provided, the signer's public key MUST match this
+ *   previously-accepted key. This prevents a self-signed replacement root key
+ *   from being accepted when the device already has a trusted registry on file.
  */
-export function verifyTrustRegistry(registry: TrustRegistry): void {
+export function verifyTrustRegistry(registry: TrustRegistry, pinnedKeyHex?: string): void {
   if (registry.registryVersion !== TRUST_REGISTRY_VERSION) {
     throw new VerificationError("Unsupported registry version", "malformed");
   }
@@ -183,6 +187,16 @@ export function verifyTrustRegistry(registry: TrustRegistry): void {
   }
   if (deviceIdFromPublicKey(signerEntry.publicKeyHex) !== signerEntry.deviceId) {
     throw new VerificationError("Registry signer id/key mismatch", "malformed");
+  }
+  // If the caller has a previously-accepted key on file, the incoming registry
+  // must be signed by that exact key. Reject any registry whose signer key
+  // differs — this closes the TOFU-replacement attack where a fresh self-signed
+  // root replaces the pinned one on first sync.
+  if (pinnedKeyHex !== undefined && signerEntry.publicKeyHex !== pinnedKeyHex) {
+    throw new VerificationError(
+      "Registry signer key does not match pinned key",
+      "bad-signature",
+    );
   }
   const body = registryBodyJson({
     registryVersion: registry.registryVersion,
@@ -470,6 +484,8 @@ export function verifyProject(
     throw new VerificationError("Envelope signature invalid", "bad-signature");
   }
   const last = options.lastAppliedRevision ?? 0;
+  // Require greater-or-equal revision to allow idempotent re-apply of the
+  // current revision. Strictly lesser revisions are rejected as rollbacks.
   if (envelope.revision < last) {
     throw new VerificationError(
       `Rollback: revision ${envelope.revision} < last applied ${last}`,

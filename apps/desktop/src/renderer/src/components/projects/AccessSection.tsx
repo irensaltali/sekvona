@@ -1,4 +1,4 @@
-import { useCallback, useState, type JSX } from "react";
+import { useCallback, useEffect, useState, type JSX } from "react";
 import { AlertTriangle, KeyRound } from "lucide-react";
 
 import type {
@@ -40,8 +40,8 @@ export function AccessSection({
   onError,
 }: AccessSectionProps): JSX.Element {
   const [busy, setBusy] = useState(false);
-  /** A freshly minted token, held only until the operator dismisses it. */
-  const [revealed, setRevealed] = useState<string | null>(null);
+  /** A freshly minted token, scoped to the project that initiated the mint. */
+  const [revealed, setRevealed] = useState<{ projectId: string; token: string } | null>(null);
 
   const run = useCallback(
     async <T,>(op: () => Promise<GatewayOpResult<T>>): Promise<T | null> => {
@@ -78,9 +78,24 @@ export function AccessSection({
       });
       if (!confirmed) return;
     }
-    const result = await run(() => window.multizen.gateway.generateToken(project.id));
-    if (result !== null) setRevealed(result.token);
-  }, [project.id, project.localAuth.tokenPresent, run]);
+    // Separate the reveal from the refresh: show the new token before triggering
+    // onChanged, so a synchronous callback failure cannot prevent the reveal.
+    setBusy(true);
+    onError(null);
+    try {
+      const res = await window.multizen.gateway.generateToken(project.id);
+      if (!res.ok) {
+        onError(res.error.message);
+        return;
+      }
+      // Reveal first — this is the only time the token is visible.
+      setRevealed({ projectId: project.id, token: res.value.token });
+      // Refresh project state in the background after the reveal is shown.
+      onChanged();
+    } finally {
+      setBusy(false);
+    }
+  }, [project.id, project.localAuth.tokenPresent, onChanged, onError]);
 
   const envName = envNameOf(project.localAuth.tokenRef);
 
@@ -229,7 +244,7 @@ export function AccessSection({
 
       {/* One-shot token reveal. Dismissing drops it from memory for good. */}
       <Modal
-        open={revealed !== null}
+        open={revealed !== null && revealed.projectId === project.id}
         onClose={() => setRevealed(null)}
         title="Copy your token now"
         subtitle="This is the only time Sekvona can show it. Afterwards it can only confirm that a token exists."
@@ -241,9 +256,9 @@ export function AccessSection({
         }
       >
         <div className="px-5 py-4">
-          {revealed !== null && (
+          {revealed !== null && revealed.projectId === project.id && (
             <>
-              <CopyRow value={revealed} label="Copy token" caption="Token" />
+              <CopyRow value={revealed.token} label="Copy token" caption="Token" />
               {envName !== null && (
                 <div className="text-[11.5px] text-slate-400 mt-3 leading-relaxed">
                   Export it as{" "}

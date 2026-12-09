@@ -3,6 +3,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, s
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { migrateVault, needsLegacyVault, sealEntries } from "./sync/vaultMigration.ts";
@@ -168,6 +169,30 @@ function createWindow(): void {
       void shell.openExternal(url);
     }
     return { action: "deny" };
+  });
+
+  // Block same-window navigation so an XSS or injected script can't replace
+  // the app document with an attacker-controlled page that keeps the preload
+  // bridge and all IPC handlers. Allow only the app's own origin.
+  mainWindow.webContents.on("will-navigate", (event, navigationUrl) => {
+    const appUrl = process.env.ELECTRON_RENDERER_URL;
+    if (appUrl) {
+      // Dev: allow navigations within the dev-server origin.
+      try {
+        const dest = new URL(navigationUrl);
+        const origin = new URL(appUrl);
+        if (dest.origin !== origin.origin) {
+          event.preventDefault();
+        }
+      } catch {
+        event.preventDefault();
+      }
+    } else {
+      // Packaged: allow only file: navigations to files inside our renderer dir.
+      if (!navigationUrl.startsWith("file://")) {
+        event.preventDefault();
+      }
+    }
   });
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -1072,12 +1097,13 @@ app.whenReady().then(async () => {
       const dataDir = profileId ? profileManager.get(profileId)?.dataDir : undefined;
       if (ext.scope !== "shared" && !dataDir) return null;
       const dir = resolveLoadDir(ext, dataDir ?? "", extensionStoreRoot);
-      // Defense-in-depth: a crafted archive could carry a profile-scope ext.dir
-      // that escapes the profile. Keep the resolved dir inside its expected root
-      // before reading any file from it.
+      // Defense-in-depth: resolve symlinks in the computed dir and re-verify
+      // containment so a crafted ext.dir can't escape the expected root.
       const root = resolve(ext.scope === "shared" ? extensionStoreRoot : (dataDir ?? ""));
-      const abs = resolve(dir);
-      if (abs !== root && !abs.startsWith(root + sep)) return null;
+      const absUnresolved = resolve(dir);
+      if (absUnresolved !== root && !absUnresolved.startsWith(root + sep)) return null;
+      const abs = await realpath(absUnresolved).catch(() => null);
+      if (!abs || (abs !== root && !abs.startsWith(root + sep))) return null;
       return readManifestIcon(abs);
     },
   );
@@ -1342,12 +1368,22 @@ app.on("before-quit", async (e) => {
   quitState = "cleaning";
   try {
     if (credentialSyncTimer) clearInterval(credentialSyncTimer);
-    await syncController?.prepareToQuit();
-    await browserDriver?.closeAll();
-    await syncController?.shutdown();
-    await credentialPushQueue;
-    await gatewayService?.shutdown();
-    await httpTransport?.stop();
+    await syncController?.prepareToQuit().catch((e: unknown) => {
+      process.stderr.write(`[sekvona] prepareToQuit failed: ${String(e)}\n`);
+    });
+    await browserDriver?.closeAll().catch((e: unknown) => {
+      process.stderr.write(`[sekvona] closeAll failed: ${String(e)}\n`);
+    });
+    await syncController?.shutdown().catch((e: unknown) => {
+      process.stderr.write(`[sekvona] syncController.shutdown failed: ${String(e)}\n`);
+    });
+    await credentialPushQueue.catch(() => {});
+    await gatewayService?.shutdown().catch((e: unknown) => {
+      process.stderr.write(`[sekvona] gatewayService.shutdown failed: ${String(e)}\n`);
+    });
+    await httpTransport?.stop().catch((e: unknown) => {
+      process.stderr.write(`[sekvona] httpTransport.stop failed: ${String(e)}\n`);
+    });
     profileManager?.close();
   } finally {
     // Complete Electron's normal quit sequence so staged updates can install.

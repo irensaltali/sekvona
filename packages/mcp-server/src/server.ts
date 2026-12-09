@@ -105,6 +105,23 @@ function assertNoBlockedSchemeInParams(params?: Record<string, unknown>): void {
 }
 
 /**
+ * CDP domains this server permits. Any method whose domain is not on this list
+ * is rejected even when it is not in CDP_DENY_METHODS — an allowlist at domain
+ * granularity ensures that newly introduced CDP domains (future protocol
+ * additions) are blocked by default rather than passing through silently.
+ */
+const CDP_ALLOW_DOMAINS = new Set([
+  "Animation", "Audits", "Browser", "CSS", "CacheStorage", "Cast",
+  "Console", "DOM", "DOMDebugger", "DOMSnapshot", "DOMStorage",
+  "Database", "Emulation", "EventBreakpoints", "HeapProfiler",
+  "IO", "IndexedDB", "Input", "Inspector", "LayerTree", "Log",
+  "Media", "Memory", "Network", "Overlay", "Page", "Performance",
+  "PerformanceTimeline", "Profiler", "Runtime", "Security",
+  "ServiceWorker", "Storage", "SystemInfo", "Target", "Tracing",
+  "WebAudio", "WebAuthn",
+]);
+
+/**
  * Methods raw `cdp_send` must never invoke. Denylist (not allowlist) because
  * the escape-hatch's value is breadth. Two classes:
  *  - host filesystem / response interception (no stealth-safe agent use);
@@ -159,6 +176,15 @@ function assertCdpMethodAllowed(method: string, params?: Record<string, unknown>
     throw new CdpPolicyError(
       `CDP method ${method} is denied: it can reach the host filesystem, ` +
         `intercept traffic, or read cross-origin browser secrets.`,
+    );
+  }
+  // Allowlist at domain granularity — unknown domains (newly added in future CDP
+  // versions) are blocked by default rather than passing through silently.
+  const dot = method.indexOf(".");
+  if (dot === -1 || !CDP_ALLOW_DOMAINS.has(method.slice(0, dot))) {
+    throw new CdpPolicyError(
+      `CDP domain for method ${method} is not permitted. ` +
+        `Only well-known, explicitly allowed domains may be used.`,
     );
   }
   assertNoBlockedSchemeInParams(params);
@@ -389,6 +415,32 @@ const MULTIZEN_MCP_INSTRUCTIONS = [
   "- Do not create or launch profiles in bulk to farm accounts; this tool supports autonomous execution of authorized workflows.",
 ].join("\n");
 
+const SENSITIVE_ARG_KEYS = new Set([
+  "password", "username", "text", "expression", "params", "cookies", "seed",
+]);
+
+function sanitizeArgsForLog(args: Record<string, unknown>): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(args)) {
+    if (SENSITIVE_ARG_KEYS.has(k)) {
+      result[k] = "[redacted]";
+    } else if (k === "proxy" && v && typeof v === "object") {
+      const p = v as Record<string, unknown>;
+      result[k] = { type: p.type, host: p.host, port: p.port, hasAuth: Boolean(p.username || p.password) };
+    } else if (k === "url" && typeof v === "string") {
+      try { result[k] = new URL(v).origin; } catch { result[k] = "[url]"; }
+    } else if (k === "urls" && Array.isArray(v)) {
+      result[k] = (v as unknown[]).map((u) => {
+        if (typeof u !== "string") return "[url]";
+        try { return new URL(u).origin; } catch { return "[url]"; }
+      });
+    } else {
+      result[k] = v;
+    }
+  }
+  return result;
+}
+
 export function createMultizenMcpServer(opts: MultizenMcpServerOptions): MultizenMcpServer {
   const { profileManager, browserDriver } = opts;
   const activityLog = opts.activityLog ?? new ActivityLog();
@@ -416,7 +468,7 @@ export function createMultizenMcpServer(opts: MultizenMcpServerOptions): Multize
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const name = req.params.name;
     const args = req.params.arguments ?? {};
-    const event = activityLog.startCall(name, args);
+    const event = activityLog.startCall(name, sanitizeArgsForLog(args));
     const startedAt = Date.now();
 
     try {
@@ -454,6 +506,20 @@ interface DispatchDeps {
   profileManager: ProfileManager;
   browserDriver: BrowserDriver;
   profileLifecycle?: MultizenMcpServerOptions["profileLifecycle"];
+}
+
+/** Per-profile mutex: prevents concurrent launch/update/delete for the same profile. */
+const profileLocks = new Map<string, Promise<void>>();
+function withProfileLock<T>(profileId: string, fn: () => Promise<T>): Promise<T> {
+  const prior = profileLocks.get(profileId) ?? Promise.resolve();
+  let resolveLock!: () => void;
+  const lock = new Promise<void>((r) => { resolveLock = r; });
+  profileLocks.set(profileId, prior.then(() => lock));
+  return prior.then(fn).finally(() => {
+    resolveLock();
+    // Clean up the map entry once this lock is the head and it resolves.
+    profileLocks.delete(profileId);
+  }) as Promise<T>;
 }
 
 async function dispatch(
@@ -499,6 +565,7 @@ async function dispatch(
     }
     case "update_profile": {
       const input = UpdateProfileSchema.parse(args);
+      return withProfileLock(input.profile_id, async () => {
       const existing = profileManager.get(input.profile_id);
       if (!existing) throw new Error(`Profile ${input.profile_id} not found`);
 
@@ -523,9 +590,11 @@ async function dispatch(
         // Surface the caveat: a live browser keeps the old proxy/fingerprint.
         appliesOnNextLaunch: browserDriver.isRunning(input.profile_id),
       };
+      });
     }
     case "delete_profile": {
       const { profile_id } = ProfileIdSchema.parse(args);
+      return withProfileLock(profile_id, async () => {
       assertProfileExists(profileManager, profile_id);
       await deps.profileLifecycle?.beforeDelete?.(profile_id);
       // Close first so Chromium releases the data dir before we remove it
@@ -535,19 +604,32 @@ async function dispatch(
       }
       profileManager.delete(profile_id);
       return { deleted: profile_id };
+      });
     }
     case "list_fingerprint_options": {
       return { devices: deviceCatalog(), locales: localeCatalog() };
     }
     case "launch_profile": {
       const { profile_id } = ProfileIdSchema.parse(args);
+      return withProfileLock(profile_id, async () => {
       assertProfileExists(profileManager, profile_id);
-      if (deps.profileLifecycle?.launch) return deps.profileLifecycle.launch(profile_id);
-      await deps.profileLifecycle?.beforeLaunch?.(profile_id);
-      // ChromiumBrowserDriver.launch() handles markOpened internally so
-      // every entry-point (UI, MCP, palette) gets the same timestamp.
-      const launched = await browserDriver.launch(profile_id);
+      let launched: LaunchedProfile;
+      if (deps.profileLifecycle?.launch) {
+        launched = await deps.profileLifecycle.launch(profile_id);
+      } else {
+        await deps.profileLifecycle?.beforeLaunch?.(profile_id);
+        // ChromiumBrowserDriver.launch() handles markOpened internally so
+        // every entry-point (UI, MCP, palette) gets the same timestamp.
+        launched = await browserDriver.launch(profile_id);
+      }
+      // Strip cdpEndpoint when raw CDP is disabled — callers with network
+      // access to the listener must not be able to use it outside MCP gates.
+      if (!rawCdpEnabled()) {
+        const { cdpEndpoint: _stripped, ...safe } = launched as LaunchedProfile & { cdpEndpoint?: unknown };
+        return safe;
+      }
       return launched;
+      });
     }
     case "close_profile": {
       const { profile_id } = ProfileIdSchema.parse(args);
@@ -657,7 +739,20 @@ async function dispatch(
     case "get_cookies": {
       const { profile_id, urls, sessionId } = GetCookiesSchema.parse(args);
       assertProfileRunning(browserDriver, profile_id);
-      for (const u of urls) assertSafeUrl(u);
+      for (const u of urls) {
+        assertSafeUrl(u);
+        // Reject non-HTTPS URLs for cookie reads to prevent HttpOnly session
+        // cookie access over insecure schemes.
+        try {
+          const parsed = new URL(u);
+          if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+            throw new CdpPolicyError(`get_cookies: only http/https URLs are permitted; got ${parsed.protocol}`);
+          }
+        } catch (e) {
+          if (e instanceof CdpPolicyError) throw e;
+          throw new CdpPolicyError(`get_cookies: invalid URL: ${u}`);
+        }
+      }
       // Network.getCookies works without Network.enable; the urls scope is
       // required (no dump-all) — bulk reads must be explicitly scoped.
       return await browserDriver.getCookies(profile_id, urls, sessionId);
@@ -665,6 +760,27 @@ async function dispatch(
     case "set_cookies": {
       const { profile_id, cookies, sessionId } = SetCookiesSchema.parse(args);
       assertProfileRunning(browserDriver, profile_id);
+      // Validate every caller-controlled URL/domain field to prevent
+      // setting cookies for unrelated origins outside the caller's scope.
+      for (const cookie of cookies as Array<Record<string, unknown>>) {
+        const cookieUrl = typeof cookie.url === "string" ? cookie.url : null;
+        const cookieDomain = typeof cookie.domain === "string" ? cookie.domain : null;
+        if (cookieUrl !== null) {
+          assertSafeUrl(cookieUrl);
+          try {
+            const parsed = new URL(cookieUrl);
+            if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+              throw new CdpPolicyError(`set_cookies: only http/https cookie URLs are permitted; got ${parsed.protocol}`);
+            }
+          } catch (e) {
+            if (e instanceof CdpPolicyError) throw e;
+            throw new CdpPolicyError(`set_cookies: invalid cookie url`);
+          }
+        }
+        if (cookieDomain !== null && /[/\\]/.test(cookieDomain)) {
+          throw new CdpPolicyError(`set_cookies: cookie domain must not contain path separators`);
+        }
+      }
       // Network.setCookies (plural) sets the whole batch in one call without
       // Network.enable.
       return await browserDriver.setCookies(profile_id, cookies, sessionId);

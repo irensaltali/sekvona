@@ -76,6 +76,8 @@ interface ServerRuntime {
   disabled: boolean;
   /** Env NAMES referenced but missing/forbidden — server is inactive. */
   missingEnv: string[];
+  /** True while stopServer is draining — no new sessions may open. */
+  draining: boolean;
   /** Redacted last error. */
   lastError?: string;
   authRequired?: boolean;
@@ -239,7 +241,7 @@ export class GatewayRuntime {
   /** True when a server is live (running/connected) and can accept a relay. */
   hasLiveServer(projectId: string, serverId: string): boolean {
     const rt = this.servers.get(this.key(projectId, serverId));
-    if (!rt || rt.disabled || rt.missingEnv.length > 0) return false;
+    if (!rt || rt.disabled || rt.draining || rt.missingEnv.length > 0) return false;
     if (rt.supervisor) return rt.supervisor.state.phase === "running";
     if (rt.connector) return rt.connector.state === "connected";
     return false;
@@ -339,6 +341,7 @@ export class GatewayRuntime {
       hub,
       disabled,
       missingEnv,
+      draining: false,
     };
     this.servers.set(k, rt);
 
@@ -406,7 +409,10 @@ export class GatewayRuntime {
     try {
       await connector.connect();
     } catch (err) {
-      if (config.auth === "oauth" && err instanceof UnauthorizedError) {
+      // The connector already classified the error into its own phase before
+      // rethrowing, so trust that as the authoritative signal — the SDK may
+      // wrap UnauthorizedError in a generic Error before it surfaces here.
+      if (config.auth === "oauth" && (err instanceof UnauthorizedError || rt.connector?.state === "auth-required")) {
         rt.authRequired = true;
         rt.lastError = "Sign in to connect this server.";
       } else {
@@ -419,6 +425,9 @@ export class GatewayRuntime {
   }
 
   private async stopServer(k: string, rt: ServerRuntime): Promise<void> {
+    // Mark as draining before the first await so hasLiveServer/openSession
+    // rejects concurrent requests opened after the snapshot was taken.
+    rt.draining = true;
     for (const [sid, entry] of [...this.sessions]) {
       if (entry.serverKey === k) {
         await entry.relay.close().catch(() => {});
@@ -598,8 +607,10 @@ export class GatewayRuntime {
 /** Redact an error message to a bounded, secret-free string. */
 function redactError(err: unknown): string {
   if (err instanceof EnvResolutionError) return "environment reference could not be resolved";
-  const m = err instanceof Error ? err.message : String(err);
-  return m.slice(0, 200);
+  // Return a fixed message rather than truncating arbitrary exception text,
+  // which can include resolved URLs, credentials, or upstream response bodies.
+  if (err instanceof Error) return "server connection failed";
+  return "unknown error";
 }
 
 /**

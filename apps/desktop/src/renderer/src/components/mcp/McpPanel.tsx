@@ -98,16 +98,16 @@ function ConnectCard({
   const jsonConfig = useMemo(
     () =>
       JSON.stringify(
-        { mcpServers: { [BRAND.slug]: { url: httpUrl, headers: { Authorization: `Bearer ${bearer}` } } } },
+        { mcpServers: { [BRAND.slug]: { url: httpUrl, headers: { Authorization: "Bearer <YOUR_TOKEN>" } } } },
         null,
         2,
       ),
-    [httpUrl, bearer],
+    [httpUrl],
   );
   const codexConfig = useMemo(
     () =>
-      `[mcp_servers.${BRAND.slug}]\nurl = "${httpUrl}"\nhttp_headers = { Authorization = "Bearer ${bearer}" }`,
-    [httpUrl, bearer],
+      `[mcp_servers.${BRAND.slug}]\nurl = "${httpUrl}"\nhttp_headers = { Authorization = "Bearer <YOUR_TOKEN>" }`,
+    [httpUrl],
   );
   const stdioConfig = useMemo(
     () =>
@@ -116,18 +116,21 @@ function ConnectCard({
           mcpServers: {
             [BRAND.slug]: {
               command: "npx",
-              args: ["mcp-remote", httpUrl, "--header", `Authorization: Bearer ${bearer}`],
+              args: ["mcp-remote", httpUrl, "--header", "Authorization: Bearer <YOUR_TOKEN>"],
             },
           },
         },
         null,
         2,
       ),
-    [httpUrl, bearer],
+    [httpUrl],
   );
 
   // A self-contained instruction the user can paste into any coding agent
   // (Claude Code, Cursor, …) so it wires up the connection for them.
+  // The live bearer token is NOT included — the prompt tells the agent where
+  // to find it (the Auth token field in this panel) rather than embedding it
+  // directly, so copying this prompt to a third-party model doesn't leak it.
   const llmPrompt = useMemo(
     () =>
       [
@@ -136,19 +139,19 @@ function ConnectCard({
         `It exposes a Streamable HTTP MCP endpoint at: ${httpUrl}`,
         `(A legacy HTTP+SSE endpoint is also available at ${sseUrl} for older clients.)`,
         "",
-        `The server requires an auth token. Send this HTTP header on every request: Authorization: Bearer ${bearer}`,
+        "The server requires a bearer token for authentication. Copy the token from the 'Auth token' field shown in the Sekvona MCP panel and use it as the value for the Authorization header.",
         "",
         "Please connect this MCP server to my MCP client:",
         "1. Detect which MCP client I'm using and where its config file lives.",
-        `2. Add a server named "${BRAND.slug}" using the shape that matches my client, INCLUDING the Authorization header:`,
-        `   - Codex CLI (~/.codex/config.toml):  [mcp_servers.${BRAND.slug}] with  url = "${httpUrl}"  and  http_headers = { Authorization = "Bearer ${bearer}" }`,
-        `   - JSON URL clients (Cursor, Cline, Continue, VS Code):  {"mcpServers":{"${BRAND.slug}":{"url":"${httpUrl}","headers":{"Authorization":"Bearer ${bearer}"}}}}`,
-        `   - Stdio-only clients (Claude Desktop, no url field) bridge via mcp-remote (needs Node.js):  {"mcpServers":{"${BRAND.slug}":{"command":"npx","args":["mcp-remote","${httpUrl}","--header","Authorization: Bearer ${bearer}"]}}}`,
+        `2. Add a server named "${BRAND.slug}" using the shape that matches my client, replacing <YOUR_TOKEN> with the actual token from Sekvona:`,
+        `   - Codex CLI (~/.codex/config.toml):  [mcp_servers.${BRAND.slug}] with  url = "${httpUrl}"  and  http_headers = { Authorization = "Bearer <YOUR_TOKEN>" }`,
+        `   - JSON URL clients (Cursor, Cline, Continue, VS Code):  {"mcpServers":{"${BRAND.slug}":{"url":"${httpUrl}","headers":{"Authorization":"Bearer <YOUR_TOKEN>"}}}}`,
+        `   - Stdio-only clients (Claude Desktop, no url field) bridge via mcp-remote (needs Node.js):  {"mcpServers":{"${BRAND.slug}":{"command":"npx","args":["mcp-remote","${httpUrl}","--header","Authorization: Bearer <YOUR_TOKEN>"]}}}`,
         "3. Merge it into the existing config without overwriting other servers, then tell me to restart/reload the client.",
         "",
         'Once connected, use the tools exposed by the configured MCP server. I\'ll launch a profile in Sekvona and you can drive it.',
       ].join("\n"),
-    [httpUrl, sseUrl, bearer],
+    [httpUrl, sseUrl],
   );
 
   return (

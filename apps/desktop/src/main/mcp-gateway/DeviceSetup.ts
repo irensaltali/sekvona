@@ -70,6 +70,18 @@ export interface CloudSyncPort {
   saveSecret(kind: SecretKind, value: string): Promise<void>;
   testStorageCoordination(opts?: { scheduleBootstrap?: boolean }): Promise<StorageTestResult>;
   syncAll(): Promise<BootstrapSummary>;
+  /**
+   * Pull-only sync: restores remote state without publishing local edits.
+   * Used when this device is not yet approved to publish.
+   */
+  syncReadOnly?(): Promise<BootstrapSummary>;
+  /**
+   * Suppress automatic bootstrap scheduling triggered by saveSecret/updateConfig.
+   * Call before the storage-stage writes; pair with allowAutoBootstrap() after
+   * trust adoption so sync cannot race ahead of trust.
+   */
+  inhibitAutoBootstrap?(): void;
+  allowAutoBootstrap?(): void;
 }
 
 export const SETUP_STAGES = [
@@ -131,9 +143,23 @@ class FatalStageError extends Error {
 }
 
 export class DeviceSetup {
+  private runInProgress = false;
+
   constructor(private readonly deps: DeviceSetupDeps) {}
 
   async run(input: DeviceSetupInput): Promise<DeviceSetupResult> {
+    if (this.runInProgress) {
+      throw new Error("A setup run is already in progress. Wait for it to complete before retrying.");
+    }
+    this.runInProgress = true;
+    try {
+      return await this._run(input);
+    } finally {
+      this.runInProgress = false;
+    }
+  }
+
+  private async _run(input: DeviceSetupInput): Promise<DeviceSetupResult> {
     const stages = new Map<SetupStageId, SetupStageState>(
       SETUP_STAGES.map((id) => [id, { id, status: "pending" as const, detail: null }]),
     );
@@ -175,38 +201,45 @@ export class DeviceSetup {
 
     try {
       await stage("storage", true, async () => {
-        // Secrets first: `updateConfig` and `testStorageCoordination` both need
-        // them, and saving a secret is what invalidates the stale capability
-        // cache from any previous, differently-configured attempt.
-        await this.deps.cloud.saveSecret("s3AccessKeyId", input.secrets.s3AccessKeyId);
-        await this.deps.cloud.saveSecret("s3SecretAccessKey", input.secrets.s3SecretAccessKey);
-        await this.deps.cloud.saveSecret("kopiaPassword", input.secrets.kopiaPassword);
-        await this.deps.cloud.updateConfig({
-          enabled: true,
-          s3Bucket: input.storage.s3Bucket,
-          ...(input.storage.s3Endpoint !== undefined
-            ? { s3Endpoint: input.storage.s3Endpoint }
-            : {}),
-          ...(input.storage.s3Region !== undefined ? { s3Region: input.storage.s3Region } : {}),
-          ...(input.storage.s3Prefix !== undefined ? { s3Prefix: input.storage.s3Prefix } : {}),
-          ...(input.storage.controlPrefix !== undefined
-            ? { controlPrefix: input.storage.controlPrefix }
-            : {}),
-          ...(input.storage.s3ForcePathStyle !== undefined
-            ? { s3ForcePathStyle: input.storage.s3ForcePathStyle }
-            : {}),
-        });
+        // Inhibit automatic bootstrap scheduling triggered by saveSecret/updateConfig
+        // calls below. Trust must be adopted first; allow bootstrap after trust stage.
+        this.deps.cloud.inhibitAutoBootstrap?.();
+        try {
+          // Secrets first: `updateConfig` and `testStorageCoordination` both need
+          // them, and saving a secret is what invalidates the stale capability
+          // cache from any previous, differently-configured attempt.
+          await this.deps.cloud.saveSecret("s3AccessKeyId", input.secrets.s3AccessKeyId);
+          await this.deps.cloud.saveSecret("s3SecretAccessKey", input.secrets.s3SecretAccessKey);
+          await this.deps.cloud.saveSecret("kopiaPassword", input.secrets.kopiaPassword);
+          // Always send all fields explicitly so a retry with different values
+          // does not inherit stale fields (endpoint, region, etc.) from a prior
+          // partial run via the controller's patch-merge behaviour.
+          await this.deps.cloud.updateConfig({
+            enabled: true,
+            s3Bucket: input.storage.s3Bucket,
+            s3Endpoint: input.storage.s3Endpoint ?? "",
+            s3Region: input.storage.s3Region ?? "",
+            s3Prefix: input.storage.s3Prefix ?? "",
+            controlPrefix: input.storage.controlPrefix ?? "",
+            s3ForcePathStyle: input.storage.s3ForcePathStyle ?? false,
+          });
+        } catch (err) {
+          this.deps.cloud.allowAutoBootstrap?.();
+          throw err;
+        }
         // Probe without letting it kick off a background profile bootstrap: the
         // `profiles` stage runs that deliberately, at the end, where its progress
         // is reported instead of racing this pass.
         const probe = await this.deps.cloud.testStorageCoordination({ scheduleBootstrap: false });
         if (!probe.healthy) {
+          this.deps.cloud.allowAutoBootstrap?.();
           throw new Error(
             probe.capability.message ??
               "The bucket could not be reached with these credentials.",
           );
         }
         if (!probe.conditionalWritesSupported) {
+          this.deps.cloud.allowAutoBootstrap?.();
           throw new Error(
             `This storage does not support the conditional writes Sekvona needs` +
               (probe.capability.failedCheck !== null
@@ -240,6 +273,8 @@ export class DeviceSetup {
             "This device has been revoked for this bucket. An administrator must re-approve it.",
           );
         }
+        // Trust is now adopted; allow auto-bootstrap going forward.
+        this.deps.cloud.allowAutoBootstrap?.();
         if (!canPublish) {
           // Announce so an admin elsewhere can find and approve this device.
           // Reading still works from here on, which is what setup needs.
@@ -269,6 +304,9 @@ export class DeviceSetup {
       });
 
       await stage("projects", false, async () => {
+        // syncNow pulls project documents from the registry and applies them
+        // locally. It does not publish local edits so it is safe regardless of
+        // canPublish.
         await this.deps.service.syncNow();
         const status = this.deps.service.syncStatusView();
         if (status.lastError !== null) throw new Error(status.lastError);
@@ -334,7 +372,13 @@ export class DeviceSetup {
       });
 
       await stage("profiles", false, async () => {
-        const summary = await this.deps.cloud.syncAll();
+        // Use read-only sync when this device is not yet approved to publish,
+        // so local profiles are not uploaded before the device is trusted.
+        const summary = canPublish
+          ? await this.deps.cloud.syncAll()
+          : (this.deps.cloud.syncReadOnly
+              ? await this.deps.cloud.syncReadOnly()
+              : await this.deps.cloud.syncAll());
         if (summary.error !== null) throw new Error(summary.error);
         const total = summary.restored + summary.uploaded + summary.reconciled;
         return {

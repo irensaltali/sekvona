@@ -40,45 +40,83 @@ async function wrap<T>(fn: () => Promise<T> | T): Promise<SyncOpResult<T>> {
   }
 }
 
+/**
+ * Reject IPC calls from frames that are not the trusted app renderer.
+ * In production the renderer loads as file://; in dev from the Vite dev server.
+ */
+function isTrustedFrame(frameUrl: string): boolean {
+  if (frameUrl.startsWith("file://")) return true;
+  const devOrigin = process.env.ELECTRON_RENDERER_URL;
+  if (devOrigin) {
+    try {
+      return new URL(frameUrl).origin === new URL(devOrigin).origin;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function guardedWrap<T>(
+  frameUrl: string,
+  fn: () => Promise<T> | T,
+): Promise<SyncOpResult<T>> {
+  if (!isTrustedFrame(frameUrl)) {
+    return Promise.resolve({
+      ok: false,
+      error: { code: SyncErrorCode.Internal, message: "sync IPC call from untrusted frame" },
+    });
+  }
+  return wrap(fn);
+}
+
 export function registerSyncIpc(controller: SyncController): void {
-  ipcMain.handle("sync:diagnostics", (): Promise<SyncOpResult<SyncDiagnostics>> =>
-    wrap(() => controller.diagnostics()),
+  ipcMain.handle("sync:diagnostics", (e): Promise<SyncOpResult<SyncDiagnostics>> =>
+    guardedWrap(e.senderFrame?.url ?? "", () => controller.diagnostics()),
   );
   ipcMain.handle(
     "sync:exportDiagnostics",
-    (_e, profileId?: string): Promise<SyncOpResult<SyncDiagnosticsExport>> =>
-      wrap(() => controller.exportDiagnostics(profileId)),
+    (e, profileId?: string): Promise<SyncOpResult<SyncDiagnosticsExport>> =>
+      guardedWrap(e.senderFrame?.url ?? "", () => controller.exportDiagnostics(profileId)),
   );
-  ipcMain.handle("sync:getConfig", (): SyncConfigView => controller.configView());
+  ipcMain.handle("sync:getConfig", (e): SyncConfigView | SyncOpResult<never> => {
+    if (!isTrustedFrame(e.senderFrame?.url ?? "")) {
+      return { ok: false, error: { code: SyncErrorCode.Internal, message: "untrusted frame" } };
+    }
+    return controller.configView();
+  });
   ipcMain.handle(
     "sync:updateConfig",
-    (_e, patch: Partial<SyncConfigView>): Promise<SyncOpResult<SyncConfigView>> =>
-      wrap(() => controller.updateConfig(patch)),
+    (e, patch: Partial<SyncConfigView>): Promise<SyncOpResult<SyncConfigView>> =>
+      guardedWrap(e.senderFrame?.url ?? "", () => controller.updateConfig(patch)),
   );
   ipcMain.handle(
     "sync:saveSecret",
-    (_e, kind: SecretKind, value: string): Promise<SyncOpResult> =>
-      wrap(async () => {
+    (e, kind: SecretKind, value: string): Promise<SyncOpResult> =>
+      guardedWrap(e.senderFrame?.url ?? "", async () => {
         await controller.saveSecret(kind, value);
         return undefined;
       }),
   );
   ipcMain.handle(
     "sync:deleteSecret",
-    (_e, kind: SecretKind): Promise<SyncOpResult> =>
-      wrap(async () => {
+    (e, kind: SecretKind): Promise<SyncOpResult> =>
+      guardedWrap(e.senderFrame?.url ?? "", async () => {
         await controller.deleteSecret(kind);
         return undefined;
       }),
   );
-  ipcMain.handle("sync:testCoordination", (): Promise<SyncOpResult<StorageTestResult>> =>
-    wrap(() => controller.testStorageCoordination()),
+  ipcMain.handle("sync:testCoordination", (e): Promise<SyncOpResult<StorageTestResult>> =>
+    guardedWrap(e.senderFrame?.url ?? "", () => controller.testStorageCoordination()),
   );
 
   // Per-profile
   ipcMain.handle(
     "sync:status",
-    (_e, profileId: string): SyncOpResult<ProfileSyncStatusView> => {
+    (e, profileId: string): SyncOpResult<ProfileSyncStatusView> => {
+      if (!isTrustedFrame(e.senderFrame?.url ?? "")) {
+        return { ok: false, error: { code: SyncErrorCode.Internal, message: "untrusted frame" } };
+      }
       try {
         return { ok: true, value: controller.status(profileId) };
       } catch (err) {
@@ -88,61 +126,68 @@ export function registerSyncIpc(controller: SyncController): void {
   );
   ipcMain.handle(
     "sync:enable",
-    (_e, profileId: string, enabled: boolean): Promise<SyncOpResult<ProfileSyncStatusView>> =>
-      wrap(() => controller.enable(profileId, enabled)),
+    (e, profileId: string, enabled: boolean): Promise<SyncOpResult<ProfileSyncStatusView>> =>
+      guardedWrap(e.senderFrame?.url ?? "", () => controller.enable(profileId, enabled)),
   );
   ipcMain.handle(
     "sync:acquire",
-    (_e, profileId: string): Promise<SyncOpResult<ProfileSyncStatusView>> =>
-      wrap(() => controller.acquire(profileId)),
+    (e, profileId: string): Promise<SyncOpResult<ProfileSyncStatusView>> =>
+      guardedWrap(e.senderFrame?.url ?? "", () => controller.acquire(profileId)),
   );
   ipcMain.handle(
     "sync:release",
-    (_e, profileId: string): Promise<SyncOpResult<ProfileSyncStatusView>> =>
-      wrap(() => controller.release(profileId)),
+    (e, profileId: string): Promise<SyncOpResult<ProfileSyncStatusView>> =>
+      guardedWrap(e.senderFrame?.url ?? "", () => controller.release(profileId)),
   );
   ipcMain.handle(
     "sync:backup",
-    (_e, profileId: string): Promise<SyncOpResult<ProfileSyncStatusView>> =>
-      wrap(() => controller.backupAndPublish(profileId)),
+    (e, profileId: string): Promise<SyncOpResult<ProfileSyncStatusView>> =>
+      guardedWrap(e.senderFrame?.url ?? "", () => controller.backupAndPublish(profileId)),
   );
   ipcMain.handle(
     "sync:restore",
     (
-      _e,
+      e,
       profileId: string,
       keepLocalAsConflict: boolean,
     ): Promise<SyncOpResult<ProfileSyncStatusView>> =>
-      wrap(() => controller.restoreLatest(profileId, { keepLocalAsConflict })),
+      guardedWrap(e.senderFrame?.url ?? "", () =>
+        controller.restoreLatest(profileId, { keepLocalAsConflict }),
+      ),
   );
   ipcMain.handle(
     "sync:connectExisting",
-    (_e, profileId: string): Promise<SyncOpResult<{ profileId: string }>> =>
-      wrap(() => controller.connectExisting(profileId)),
+    (e, profileId: string): Promise<SyncOpResult<{ profileId: string }>> =>
+      guardedWrap(e.senderFrame?.url ?? "", () => controller.connectExisting(profileId)),
   );
 
   // Whole-library automatic sync: status + explicit "Sync all" retry.
-  ipcMain.handle("sync:bootstrapStatus", (): SyncOpResult<BootstrapSummary> => {
+  ipcMain.handle("sync:bootstrapStatus", (e): SyncOpResult<BootstrapSummary> => {
+    if (!isTrustedFrame(e.senderFrame?.url ?? "")) {
+      return { ok: false, error: { code: SyncErrorCode.Internal, message: "untrusted frame" } };
+    }
     try {
       return { ok: true, value: controller.bootstrapStatus() };
     } catch (err) {
       return { ok: false, error: toErrorView(err) };
     }
   });
-  ipcMain.handle("sync:syncAll", (): Promise<SyncOpResult<BootstrapSummary>> =>
-    wrap(() => controller.syncAll()),
+  ipcMain.handle("sync:syncAll", (e): Promise<SyncOpResult<BootstrapSummary>> =>
+    guardedWrap(e.senderFrame?.url ?? "", () => controller.syncAll()),
   );
 
   // Destructive per-profile remote-disable (delete) + explicit re-enable.
   ipcMain.handle(
     "sync:disableAndDeleteRemote",
-    (_e, profileId: string): Promise<SyncOpResult<DisableProfileSyncResult>> =>
-      wrap(() => controller.disableProfileSyncAndDeleteRemote(profileId)),
+    (e, profileId: string): Promise<SyncOpResult<DisableProfileSyncResult>> =>
+      guardedWrap(e.senderFrame?.url ?? "", () =>
+        controller.disableProfileSyncAndDeleteRemote(profileId),
+      ),
   );
   ipcMain.handle(
     "sync:reEnable",
-    (_e, profileId: string): Promise<SyncOpResult<ProfileSyncStatusView>> =>
-      wrap(() => controller.reEnableProfileSync(profileId)),
+    (e, profileId: string): Promise<SyncOpResult<ProfileSyncStatusView>> =>
+      guardedWrap(e.senderFrame?.url ?? "", () => controller.reEnableProfileSync(profileId)),
   );
 }
 

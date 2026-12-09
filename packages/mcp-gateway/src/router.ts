@@ -23,6 +23,7 @@
  */
 
 import { createHash, timingSafeEqual } from "node:crypto";
+import { isIPv4 } from "node:net";
 
 import { isSafeId, type ProjectId, type ServerId } from "./ids.js";
 
@@ -100,13 +101,19 @@ function firstHeader(v: string | string[] | undefined): string | undefined {
   return v;
 }
 
-/** True when a hostname (no port) is a loopback literal or "localhost". */
+/** True when a hostname (no port) resolves to loopback: localhost, 127.0.0.0/8, or ::1. */
 export function isLoopbackHost(hostname: string): boolean {
   const h = hostname.toLowerCase();
+  // "localhost" is the conventional loopback name accepted by all local servers.
   if (h === "localhost") return true;
-  if (h === "127.0.0.1" || h.startsWith("127.")) return true;
+  // IPv6 loopback literal.
   if (h === "::1" || h === "[::1]") return true;
-  return false;
+  // Strip brackets from IPv6 for isIPv4 guard below.
+  const bare = h.startsWith("[") ? h.slice(1, -1) : h;
+  // Must be a valid IPv4 literal in 127.0.0.0/8.
+  if (!isIPv4(bare)) return false;
+  const parts = bare.split(".");
+  return parts[0] === "127";
 }
 
 function splitAuthority(authority: string): { host: string; port?: string } {
@@ -232,8 +239,9 @@ export class Router {
   }
 
   private checkAuth(project: ProjectId, req: RouterRequest): RouteDenied | null {
-    const policy = this.policyFor(project) ?? { authRequired: false };
-    if (!policy.authRequired) return null; // Default: no auth.
+    const policy = this.policyFor(project);
+    if (policy === undefined) return null; // No policy registered → no auth required.
+    if (!policy.authRequired) return null;
     const expected = policy.expectedToken;
     const provided = parseBearer(firstHeader(req.headers["authorization"]));
     if (expected === undefined || provided === null || !constantTimeEquals(provided, expected)) {

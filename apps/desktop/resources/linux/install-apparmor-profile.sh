@@ -63,6 +63,26 @@ if ! printf '%s' "$attach_path" \
   exit 10
 fi
 
+# Extract the prefix (everything before the fixed suffix) and verify it
+# contains only safe characters. AppArmor interprets {, }, [, ], @, ^, and \
+# as pattern metacharacters; a path with any of these could widen the grant
+# to unintended executables. The fixed suffix already supplies the ** glob;
+# the prefix must resolve to a plain filesystem path with no extra wildcards.
+attach_prefix="${attach_path%/chromium/cloakbrowser/**/chrome}"
+if printf '%s' "$attach_prefix" | grep -Eq '[{}@^\\[\\]!?]'; then
+  echo "attach path prefix contains AppArmor metacharacters" >&2
+  exit 10
+fi
+
+# SECURITY NOTE: AppArmor matches the absolute path of the executable, not
+# its identity (hash, signature, or inode). This policy grants 'userns' to
+# any binary placed at that path by any process running as the owning user.
+# To eliminate this risk, the binary should be installed at a fixed
+# system-wide path (e.g. /opt/multizen/...) rather than a per-user cache.
+# The current user-cache approach is a known limitation accepted for
+# packaging convenience; the calling app is responsible for ensuring the
+# binary at this path has not been tampered with before the policy is loaded.
+
 # Rebuild the canonical profile from the validated path and require the stdin to
 # match it byte-for-byte. Only the attach path is variable; everything else is
 # fixed, so a tampered stdin (extra rules, different target) is rejected here.

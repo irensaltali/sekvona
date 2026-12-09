@@ -72,11 +72,33 @@ export class ActivityLog extends EventEmitter {
   }
 }
 
+/** Keys whose string/number/boolean values are safe to log verbatim. */
+const SAFE_SCALAR_KEYS = new Set([
+  "profile_id", "selector", "method", "timeout", "wait_for", "wait_until",
+  "name", "enabled", "scope", "width", "height", "x", "y", "button",
+  "modifiers", "key", "source", "engine", "type", "index", "count",
+  "scroll_direction", "scroll_distance", "all_frames", "frame_id",
+]);
+
+function sanitizeUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    u.password = "";
+    u.username = "";
+    u.search = "";
+    return u.toString();
+  } catch {
+    return "[invalid url]";
+  }
+}
+
 function sanitize(args: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(args)) {
-    if (k === "text" && typeof v === "string" && v.length > 80) {
-      out[k] = `${v.slice(0, 60)}…[${v.length} chars]`;
+    if (k === "text" || k === "value" || k === "password") {
+      // Sensitive input fields — record only byte count, never content (can be
+      // passwords, one-time codes, or arbitrary user keystrokes).
+      out[k] = typeof v === "string" ? `[${v.length} chars]` : "[redacted]";
     } else if (k === "proxy" && v && typeof v === "object") {
       // create_profile / update_profile args carry proxy username/password in
       // cleartext. NEVER log them — the activity feed is rendered in the desktop
@@ -95,8 +117,22 @@ function sanitize(args: Record<string, unknown>): Record<string, unknown> {
       out[k] = v.map((c) =>
         c && typeof c === "object" ? { ...(c as Record<string, unknown>), value: "***" } : c,
       );
-    } else {
+    } else if (k === "url" && typeof v === "string") {
+      // Strip credentials and query parameters — URLs can embed auth tokens.
+      out[k] = sanitizeUrl(v);
+    } else if (SAFE_SCALAR_KEYS.has(k)) {
       out[k] = v;
+    } else if (
+      typeof v === "string" ||
+      typeof v === "number" ||
+      typeof v === "boolean" ||
+      v === null
+    ) {
+      out[k] = v;
+    } else {
+      // Complex objects not explicitly handled — omit to avoid accidental
+      // credential passthrough from unexpected or future argument shapes.
+      out[k] = "[object]";
     }
   }
   return out;

@@ -112,6 +112,12 @@ export function managedRefName(serverId: string, key: string): string {
  */
 export class GatewayVault implements KeyVault {
   private cached: SigningKey | null = null;
+  // Single in-flight initialization promise to prevent concurrent callers from
+  // each generating a different key pair, where only the last one is persisted.
+  private initPromise: Promise<SigningKey> | null = null;
+  // Single in-flight salt generation promise to prevent concurrent callers from
+  // generating distinct salts where only the last one is persisted.
+  private saltPromise: Promise<string> | null = null;
 
   constructor(
     private readonly vault: CredentialVault,
@@ -169,6 +175,19 @@ export class GatewayVault implements KeyVault {
    */
   async getOrCreateSigningKey(): Promise<SigningKey> {
     if (this.cached) return this.cached;
+    if (this.initPromise) return this.initPromise;
+    this.initPromise = this._initSigningKey().then((key) => {
+      this.cached = key;
+      this.initPromise = null;
+      return key;
+    }).catch((err) => {
+      this.initPromise = null;
+      throw err;
+    });
+    return this.initPromise;
+  }
+
+  private async _initSigningKey(): Promise<SigningKey> {
     let pem = await this.vault.get(SIGNING_KEY_NAME);
     if (pem === null) {
       const { privateKey } = generateKeyPairSync("ed25519");
@@ -179,15 +198,12 @@ export class GatewayVault implements KeyVault {
     const pub = createPublicKey(priv);
     const publicKeyHex = publicKeyHexFrom(pub);
     const deviceId = deviceIdFromPublicKey(publicKeyHex);
-    this.cached = {
+    return {
       deviceId,
       publicKeyHex,
       sign: async (message: Uint8Array): Promise<string> =>
-        // Reconstruct a fresh KeyObject per call from the stored PEM so no raw
-        // private-key buffer is retained in the closure beyond the vault read.
         edSign(null, message, createPrivateKey(pem as string)).toString("hex"),
     };
-    return this.cached;
   }
 
   /** The device's public key hex (creates the key if needed). */
@@ -206,9 +222,19 @@ export class GatewayVault implements KeyVault {
   async getOrCreateSaltHex(): Promise<string> {
     const existing = await this.vault.get(SALT_NAME);
     if (existing !== null && /^[0-9a-f]{64}$/.test(existing)) return existing;
-    const salt = generateSaltHex();
-    await this.vault.set(SALT_NAME, salt);
-    return salt;
+    if (this.saltPromise) return this.saltPromise;
+    this.saltPromise = (async () => {
+      // Re-read inside the in-flight promise so a concurrent caller that
+      // already wrote a valid salt is used rather than overwritten.
+      const current = await this.vault.get(SALT_NAME);
+      if (current !== null && /^[0-9a-f]{64}$/.test(current)) return current;
+      const salt = generateSaltHex();
+      await this.vault.set(SALT_NAME, salt);
+      return salt;
+    })().finally(() => {
+      this.saltPromise = null;
+    });
+    return this.saltPromise;
   }
 
   // ── per-project local-auth bearer tokens ────────────────────────────────

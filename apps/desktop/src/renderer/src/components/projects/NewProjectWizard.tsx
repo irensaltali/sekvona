@@ -88,6 +88,8 @@ export function NewProjectWizard({
   const [serverDraft, setServerDraft] = useState<ServerDraft>(() => emptyServerDraft());
   const [directories, setDirectories] = useState<DirectoryDraft[]>([]);
   const [busy, setBusy] = useState(false);
+  /** True while createProfile is in flight — blocks Continue and Create. */
+  const [profileCreating, setProfileCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** Per-target install failures from a completed-but-imperfect setup. */
   const [installIssues, setInstallIssues] = useState<string[]>([]);
@@ -118,6 +120,7 @@ export function NewProjectWizard({
     setError(null);
     setInstallIssues([]);
     setBusy(false);
+    setProfileCreating(false);
   }, []);
 
   // Load bindable profiles when the wizard opens, so the exclusivity of each
@@ -146,6 +149,7 @@ export function NewProjectWizard({
   const createProfile = useCallback(async (profileName: string): Promise<string | null> => {
     const trimmed = profileName.trim();
     if (trimmed.length === 0) return "Give the profile a name.";
+    setProfileCreating(true);
     try {
       const created = await window.multizen.profiles.create({ name: trimmed });
       const res = await window.multizen.gateway.bindableProfiles();
@@ -163,13 +167,17 @@ export function NewProjectWizard({
       return null;
     } catch (e) {
       return e instanceof Error ? e.message : "Could not create the profile.";
+    } finally {
+      setProfileCreating(false);
     }
   }, [onProfilesChanged]);
 
   const close = useCallback(() => {
+    // Ignore dismissal while a setup operation or profile creation is in flight.
+    if (busy || profileCreating) return;
     reset();
     onClose();
-  }, [onClose, reset]);
+  }, [busy, onClose, profileCreating, reset]);
 
   const addDirectory = useCallback(async () => {
     const picked = await window.multizen.gateway.pickDirectory();
@@ -246,6 +254,7 @@ export function NewProjectWizard({
   const isLast = stepIndex === STEPS.length - 1;
   const blocking =
     step === "identity" ? idError : step === "server" ? serverError : null;
+  const anyBusy = busy || profileCreating;
 
   return (
     <Modal
@@ -275,14 +284,14 @@ export function NewProjectWizard({
           </>
         ) : (
           <>
-            <Button variant="ghost" size="sm" onClick={close} disabled={busy}>
+            <Button variant="ghost" size="sm" onClick={close} disabled={anyBusy}>
               Cancel
             </Button>
             {stepIndex > 0 && (
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={busy}
+                disabled={anyBusy}
                 onClick={() => setStep(STEPS[stepIndex - 1]!.id)}
               >
                 Back
@@ -293,15 +302,15 @@ export function NewProjectWizard({
                 variant="primary"
                 size="sm"
                 onClick={() => void submit()}
-                disabled={busy || idError !== null || serverError !== null}
+                disabled={anyBusy || idError !== null || serverError !== null}
               >
-                {busy ? "Creating…" : "Create project"}
+                {busy ? "Creating…" : profileCreating ? "Creating profile…" : "Create project"}
               </Button>
             ) : (
               <Button
                 variant="primary"
                 size="sm"
-                disabled={blocking !== null}
+                disabled={blocking !== null || anyBusy}
                 onClick={() => setStep(STEPS[stepIndex + 1]!.id)}
               >
                 Continue

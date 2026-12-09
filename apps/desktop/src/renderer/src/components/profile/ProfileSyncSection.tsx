@@ -28,6 +28,8 @@ interface Props {
 }
 
 export function ProfileSyncSection({ profileId, profileName }: Props): JSX.Element {
+  // Reset all local state when the profile changes so stale status/confirmations
+  // from a previous profile never bleed into the newly shown one.
   const [status, setStatus] = useState<ProfileSyncStatusView | null>(null);
   const [available, setAvailable] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -38,6 +40,20 @@ export function ProfileSyncSection({ profileId, profileName }: Props): JSX.Eleme
   // Strong-typed delete confirmation state.
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [confirmText, setConfirmText] = useState("");
+
+  // Reset all profile-specific state when profileId changes so stale state from
+  // a previous profile never bleeds into the new one (confirmingDelete is especially risky).
+  useEffect(() => {
+    setStatus(null);
+    setAvailable(true);
+    setBusy(null);
+    setProgress(null);
+    setError(null);
+    setCopied(false);
+    setShowAdvanced(false);
+    setConfirmingDelete(false);
+    setConfirmText("");
+  }, [profileId]);
 
   const refresh = useCallback(async () => {
     if (!window.multizen?.sync) {

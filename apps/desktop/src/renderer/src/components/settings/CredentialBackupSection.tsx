@@ -140,6 +140,8 @@ export function CredentialBackupSection(): JSX.Element | null {
   async function replaceRejectedBackup(): Promise<void> {
     const gw = window.multizen?.gateway;
     if (!gw?.replaceCredentialBackup) return;
+    // Lock the UI before opening the dialog so a second invocation cannot race.
+    setBusy(true);
     const confirmed = await confirm({
       title: "Replace the stored credential backup?",
       body:
@@ -148,8 +150,10 @@ export function CredentialBackupSection(): JSX.Element | null {
       confirmLabel: "Replace backup",
       destructive: true,
     });
-    if (!confirmed) return;
-    setBusy(true);
+    if (!confirmed) {
+      setBusy(false);
+      return;
+    }
     setError(null);
     setMessage(null);
     try {

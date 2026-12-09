@@ -16,7 +16,7 @@
 export function redact(text: string, secrets: readonly (string | null | undefined)[]): string {
   let out = text;
   const values = [
-    ...new Set(secrets.filter((s): s is string => typeof s === "string" && s.length >= 4)),
+    ...new Set(secrets.filter((s): s is string => typeof s === "string" && s.length > 0)),
   ].sort((a, b) => b.length - a.length);
   for (const secret of values) {
     out = out.split(secret).join("[REDACTED]");

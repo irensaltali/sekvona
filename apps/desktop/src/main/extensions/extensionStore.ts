@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readdir, readFile, rm, stat } from "node:fs/promises";
+import { readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import type { ExtensionConfig } from "@multizen/types";
 
@@ -18,7 +18,14 @@ const STALE_STAGING_MS = 5 * 60 * 1000;
 
 /** Absolute directory of a shared store entry, keyed by extension id + version. */
 export function storeEntryDir(storeRoot: string, id: string, version: string): string {
-  return join(storeRoot, id, version || "0");
+  const safeVersion = version || "0";
+  // Allow only characters that are unambiguously safe as a path component.
+  // A denylist (checking for '/', '\\', '..') can be bypassed by other
+  // special characters; an allowlist is strictly safer.
+  if (!/^[A-Za-z0-9._-]+$/.test(safeVersion)) {
+    throw new Error(`Extension version contains unsafe path characters: ${JSON.stringify(safeVersion)}`);
+  }
+  return join(storeRoot, id, safeVersion);
 }
 
 /** Icons above this are ignored — a real extension icon is a few KB, so this
@@ -51,7 +58,12 @@ function largestFromMap(map: string | Record<string, string> | undefined): strin
  */
 export async function readManifestIcon(loadDir: string): Promise<string | null> {
   try {
-    const raw = await readFile(join(loadDir, "manifest.json"), "utf8");
+    // Resolve symlinks in loadDir itself so the containment check below
+    // works against the real filesystem path, not a symlink alias.
+    const realLoadDir = await realpath(loadDir).catch(() => null);
+    if (!realLoadDir) return null;
+
+    const raw = await readFile(join(realLoadDir, "manifest.json"), "utf8");
     const manifest = JSON.parse(raw) as IconManifest;
     const rel =
       largestFromMap(manifest.icons) ??
@@ -59,11 +71,16 @@ export async function readManifestIcon(loadDir: string): Promise<string | null> 
       largestFromMap(manifest.browser_action?.default_icon);
     if (!rel) return null;
 
-    const base = resolve(loadDir);
+    const base = realLoadDir;
     const abs = resolve(base, rel.replace(/^\/+/, ""));
-    if (abs !== base && !abs.startsWith(base + sep)) return null; // no escaping loadDir
+    if (abs !== base && !abs.startsWith(base + sep)) return null; // path escape check
 
-    const buf = await readFile(abs);
+    // Resolve symlinks in the icon path and re-verify containment against real path.
+    const realAbs = await realpath(abs).catch(() => null);
+    if (!realAbs) return null;
+    if (realAbs !== realLoadDir && !realAbs.startsWith(realLoadDir + sep)) return null;
+
+    const buf = await readFile(realAbs);
     if (buf.length === 0 || buf.length > MAX_ICON_BYTES) return null;
     const lower = rel.toLowerCase();
     const mime = lower.endsWith(".svg")
@@ -163,7 +180,19 @@ export async function sweepOrphans(
       continue;
     }
     for (const ver of versions) {
-      if (!live.has(`${idDir}\0${ver}`)) {
+      const key = `${idDir}\0${ver}`;
+      if (!live.has(key)) {
+        // Double-check the entry has been stale for at least STALE_STAGING_MS
+        // before removing it. An entry prepared by the profile creation UI is
+        // published to the profile database AFTER being written to the store,
+        // so a fresh entry that is not yet in `allRefs` is not necessarily an
+        // orphan — it may belong to an in-progress installation.
+        try {
+          const age = Date.now() - (await stat(join(storeRoot, idDir, ver))).mtimeMs;
+          if (age < STALE_STAGING_MS) continue;
+        } catch {
+          continue;
+        }
         await rm(join(storeRoot, idDir, ver), { recursive: true, force: true }).catch(() => {});
         removed++;
       }

@@ -14,7 +14,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const APP_NAME = require("../../../../branding/brand.json").name;
+const APP_NAME = require("../../../branding/brand.json").name;
 // Distinct from the production bundle id (`com.multizen.app`) so dev and
 // prod keep separate macOS preferences / Launch Services entries.
 const APP_ID = "com.multizen.dev";
