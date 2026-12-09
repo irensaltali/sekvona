@@ -27,3 +27,9 @@ test("isAllowedExternalUrl rejects other schemes, hosts, paths, ports, and paylo
     assert.equal(isAllowedExternalUrl(bad), false, `should reject: ${bad}`);
   }
 });
+
+test("skill catalog links are limited to public skill detail pages", () => {
+  assert.equal(isAllowedExternalUrl("https://skills.sh/site/mintlify.com/mintlify"), true);
+  assert.equal(isAllowedExternalUrl("https://skills.sh/redirect?url=foo"), false);
+  assert.equal(isAllowedExternalUrl("https://skills.sh.evil.com/site/example.org/example"), false);
+});

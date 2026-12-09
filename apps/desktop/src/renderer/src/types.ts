@@ -247,7 +247,7 @@ export interface MultizenApi {
    * MCP gateway projects. Mirrors the preload `gateway` namespace exactly; see
    * apps/desktop/src/preload/index.ts for the secret-handling contract.
    */
-  gateway: {
+  gateway: import("../../main/mcp-gateway/skills/types").SkillsApi & {
     listProjects: () => Promise<GatewayOpResult<ProjectView[]>>;
     getProject: (id: string) => Promise<GatewayOpResult<ProjectView>>;
     createProject: (input: CreateProjectInput) => Promise<GatewayOpResult<ProjectView>>;
