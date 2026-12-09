@@ -12,6 +12,9 @@
  * precisely that no *reading* channel exists.
  */
 export const GATEWAY_IPC_CHANNELS: readonly string[] = [
+  "gateway:skills",
+  "gateway:searchSkills",
+  "gateway:inspectSkillRepo",
   "gateway:listProjects",
   "gateway:getProject",
   "gateway:createProject",

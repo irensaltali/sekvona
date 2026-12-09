@@ -185,6 +185,14 @@ behind.
 Each folder row shows the managed file path, whether it is up to date, and — when
 something fails — the reason plus what to do about it, with a retry button.
 
+### Project skills
+
+In **Projects → Skills**, import a folder containing `SKILL.md`, browse a public GitHub repository, or search skills.sh. GitHub results can be added directly. Other catalog results open the publisher’s listing. Search also filters local skills while offline. Repository stars apply to the whole GitHub repository. Catalog installs and any published rating are shown separately.
+
+Select a folder and agent on a skill to install it there. The project switch pauses all its installations and remembers the selected targets. Use **Manage skill** to bring an existing folder installation under management. Sekvona keeps a device-local package copy and reports conflicts when an installation has local edits. Agents can also discover skills through their own shared directories.
+
+Updates default to manual. **Check for updates** checks the source immediately. With **Automatic updates** enabled, a changed package is applied to enabled targets when checked. Sekvona also checks on startup when due and daily while running. An adopted installation can be connected to a separate local update source.
+
 **Secrets never enter these files.** Anywhere a server needs a credential you can
 either paste the value — Sekvona puts it in your OS keychain and writes only a
 `${NAME}` reference into the project config — or name an environment variable to

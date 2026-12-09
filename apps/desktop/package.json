@@ -1,7 +1,7 @@
 {
   "name": "@multizen/desktop",
   "productName": "Sekvona",
-  "version": "0.5.5",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "main": "./out/main/index.js",
@@ -54,7 +54,8 @@
     "proxy-chain": "^2.7.1",
     "socks": "^2.8.3",
     "socks-proxy-agent": "^10.0.0",
-    "uuid": "^11.0.5"
+    "uuid": "^11.0.5",
+    "yaml": "2.8.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",
