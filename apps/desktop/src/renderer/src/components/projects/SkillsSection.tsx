@@ -73,9 +73,6 @@ export function SkillsSection({
       setCandidate(item);
       const info = await api.inspectSkillRepo(input);
       if (!info.sources.length) throw Error("No skills found in this repository.");
-      const card = "space-y-2 rounded-[10px] bg-white/[0.02] p-2.5 ring-1 ring-inset ring-white/5";
-      const input =
-        "min-w-0 flex-1 rounded-md bg-black/25 px-2.5 py-1.5 text-xs ring-1 ring-inset ring-white/10";
       const matches = item
         ? info.sources.filter((s) => s.folder.split("/").pop() === item.name)
         : [];
