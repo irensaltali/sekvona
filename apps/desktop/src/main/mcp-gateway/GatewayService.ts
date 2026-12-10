@@ -316,6 +316,7 @@ export class GatewayService {
             .filter((a) => Object.hasOwn(skillDirectories, a.agent))
             .map((a) => ({ directory: b.directory, agent: a.agent as SkillAgent })),
         ),
+      (id) => this.workspaces.listForProject(id).flatMap(b => (Object.keys(skillDirectories) as SkillAgent[]).map(agent => ({directory:b.directory,agent}))),
     );
     this.vault = new GatewayVault(deps.vault, () => deps.onSecretsChanged?.());
     this.oauth = new OAuthManager(
@@ -1302,10 +1303,9 @@ export class GatewayService {
   ): Promise<void> {
     await this.sequence(async () => {
       const canonical = await canonicalizeWorkspace(directory);
-      await this.skills.cleanup(
-        projectId,
-        (t) => t.directory !== canonical || agents.includes(t.agent),
-      );
+      const previous = this.workspaces.get(projectId, canonical)?.agents ?? [];
+      await this.skills.cleanup(projectId, t => t.directory !== canonical
+        || !previous.some(a=>a.agent===t.agent) || agents.includes(t.agent));
       await this.agentConfigs.setDirectoryAgents(projectId, directory, agents);
       this.deps.onBindingsChanged?.();
     }, false);
