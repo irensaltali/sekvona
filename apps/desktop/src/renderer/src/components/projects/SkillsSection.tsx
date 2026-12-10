@@ -8,6 +8,8 @@ import {
   type SkillAgent,
 } from "../../../../main/mcp-gateway/skills/types";
 import type { WorkspaceBindingView } from "../../types";
+import { Pill, Toggle } from "../atoms";
+import { Section } from "./ProjectDetail";
 import { Button } from "../atoms/Button";
 
 export function SkillsSection({
@@ -58,215 +60,267 @@ export function SkillsSection({
     }
   };
   const execute = (c: SkillCommand) => run(async () => setView(await api.skills(projectId, c)));
+  const adopt = (t: SkillsView["unmanaged"][number], disable: boolean) =>
+    execute({
+      op: "import",
+      path: `${t.directory}/${skillDirectories[t.agent]}/skills/${t.name}`,
+      adopt: { directory: t.directory, agent: t.agent },
+      disable,
+    });
   const inspect = (input: string, item?: Candidate) =>
     run(async () => {
       setChoices([]);
       setCandidate(item);
       const info = await api.inspectSkillRepo(input);
       if (!info.sources.length) throw Error("No skills found in this repository.");
+      const card = "space-y-2 rounded-[10px] bg-white/[0.02] p-2.5 ring-1 ring-inset ring-white/5";
+      const input =
+        "min-w-0 flex-1 rounded-md bg-black/25 px-2.5 py-1.5 text-xs ring-1 ring-inset ring-white/10";
       const matches = item
         ? info.sources.filter((s) => s.folder.split("/").pop() === item.name)
         : [];
       setChoices(matches.length ? matches : info.sources);
       setStars(info.stars);
     });
+  const card = "space-y-2 rounded-[10px] bg-white/[0.02] p-2.5 ring-1 ring-inset ring-white/5";
+  const input =
+    "min-w-0 flex-1 rounded-md bg-black/25 px-2.5 py-1.5 text-xs ring-1 ring-inset ring-white/10";
   const matches = (text: string) => text.toLowerCase().includes(query.trim().toLowerCase());
   return (
-    <fieldset disabled={busy} className="space-y-3 rounded-xl border border-white/10 p-4 text-sm">
-      <legend className="px-1 font-semibold">Skills</legend>
-      <div className="flex flex-wrap items-center gap-2">
-        <input
-          aria-label="Search skills"
-          placeholder="Search skills"
-          value={query}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setResults([]);
-          }}
-        />
-        <Button
-          disabled={!query.trim()}
-          onClick={() => run(async () => setResults(await api.searchSkills(query.trim())))}
-        >
-          Search skills.sh
+    <Section
+      title={`Skills (${view.skills.length + view.unmanaged.length})`}
+      action={
+        <Button size="sm" disabled={busy} onClick={() => execute({ op: "list" })}>
+          Rescan folders
         </Button>
-        <Button
-          onClick={() =>
-            run(async () => {
-              const folder = await api.pickDirectory();
-              if (folder) setView(await api.skills(projectId, { op: "import", path: folder }));
-            })
-          }
-        >
-          Import folder
-        </Button>
-        <Button onClick={() => execute({ op: "check" })}>Check for updates</Button>
-      </div>
-      <div className="flex items-center gap-2">
-        <input
-          aria-label="GitHub repository"
-          placeholder="GitHub owner/repository"
-          value={repo}
-          onChange={(e) => setRepo(e.target.value)}
-        />
-        <Button disabled={!repo.trim()} onClick={() => inspect(repo)}>
-          Browse repository
-        </Button>
-      </div>
-      {error && (
-        <p role="alert" className="text-red-300">
-          {error}
-        </p>
-      )}
-      {results
-        .filter((r) => !view.skills.some((s) => s.github?.repo === r.repo && s.name === r.name))
-        .map((r) => (
-          <div key={r.repo + "/" + r.name} className="flex items-center gap-2">
-            {r.name} · {r.repo}{" "}
-            {r.stars != null && <> · {r.stars.toLocaleString()} repository stars</>}
-            {r.installs != null && <> · {r.installs.toLocaleString()} installs</>}{" "}
-            {r.rating != null && r.ratingScale != null && (
-              <>
-                {" "}
-                · skills.sh {r.rating}/{r.ratingScale}
-              </>
-            )}{" "}
-            {r.catalogOnly ? (
-              <Button
-                onClick={() =>
-                  run(async () => {
-                    await window.multizen.system.openExternal(
-                      "https://skills.sh/site/" +
-                        encodeURIComponent(r.repo) +
-                        "/" +
-                        encodeURIComponent(r.name),
-                    );
-                  })
-                }
-              >
-                View on skills.sh
-              </Button>
-            ) : (
-              <Button onClick={() => inspect(r.repo, r)}>View skill</Button>
-            )}
-          </div>
-        ))}
-      {choices.map((s) => (
-        <div key={s.folder} className="flex items-center gap-2">
-          {s.repo} / {s.folder} · {stars} repository stars{" "}
+      }
+    >
+      <fieldset disabled={busy} className="min-w-0 space-y-2 text-[12px]">
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            className={input}
+            aria-label="Search skills"
+            placeholder="Search skills"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setResults([]);
+            }}
+          />
           <Button
+            size="sm"
+            disabled={!query.trim()}
+            onClick={() => run(async () => setResults(await api.searchSkills(query.trim())))}
+          >
+            Search skills.sh
+          </Button>
+          <Button
+            size="sm"
             onClick={() =>
               run(async () => {
-                setView(
-                  await api.skills(projectId, {
-                    op: "github",
-                    source: s,
-                    installs: candidate?.installs,
-                  }),
-                );
-                setChoices([]);
-                setQuery("");
-                setResults([]);
+                const folder = await api.pickDirectory();
+                if (folder) setView(await api.skills(projectId, { op: "import", path: folder }));
               })
             }
           >
-            Add to project
+            Import folder
+          </Button>
+          <Button size="sm" onClick={() => execute({ op: "check" })}>
+            Check for updates
           </Button>
         </div>
-      ))}
-      {view.unmanaged
-        .filter((t) => matches(t.name))
-        .map((t) => (
-          <div key={JSON.stringify(t)}>
-            {t.name} · Local · {t.directory}/{skillDirectories[t.agent]}/skills{" "}
+        <div className="flex items-center gap-2">
+          <input
+            className={input}
+            aria-label="GitHub repository"
+            placeholder="GitHub owner/repository"
+            value={repo}
+            onChange={(e) => setRepo(e.target.value)}
+          />
+          <Button size="sm" disabled={!repo.trim()} onClick={() => inspect(repo)}>
+            Browse repository
+          </Button>
+        </div>
+        {error && (
+          <p role="alert" className="text-red-300">
+            {error}
+          </p>
+        )}
+        {results
+          .filter((r) => !view.skills.some((s) => s.github?.repo === r.repo && s.name === r.name))
+          .map((r) => (
+            <div key={r.repo + "/" + r.name} className="flex items-center gap-2">
+              {r.name} · {r.repo}{" "}
+              {r.stars != null && <> · {r.stars.toLocaleString()} repository stars</>}
+              {r.installs != null && <> · {r.installs.toLocaleString()} installs</>}{" "}
+              {r.rating != null && r.ratingScale != null && (
+                <>
+                  {" "}
+                  · skills.sh {r.rating}/{r.ratingScale}
+                </>
+              )}{" "}
+              {r.catalogOnly ? (
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    run(async () => {
+                      await window.multizen.system.openExternal(
+                        "https://skills.sh/site/" +
+                          encodeURIComponent(r.repo) +
+                          "/" +
+                          encodeURIComponent(r.name),
+                      );
+                    })
+                  }
+                >
+                  View on skills.sh
+                </Button>
+              ) : (
+                <Button size="sm" onClick={() => inspect(r.repo, r)}>
+                  View skill
+                </Button>
+              )}
+            </div>
+          ))}
+        {choices.map((s) => (
+          <div key={s.folder} className="flex items-center gap-2">
+            {s.repo} / {s.folder} · {stars} repository stars{" "}
             <Button
+              size="sm"
               onClick={() =>
-                execute({
-                  op: "import",
-                  path: t.directory + "/" + skillDirectories[t.agent] + "/skills/" + t.name,
-                  adopt: { directory: t.directory, agent: t.agent },
+                run(async () => {
+                  setView(
+                    await api.skills(projectId, {
+                      op: "github",
+                      source: s,
+                      installs: candidate?.installs,
+                    }),
+                  );
+                  setChoices([]);
+                  setQuery("");
+                  setResults([]);
                 })
               }
             >
-              Manage skill
+              Add to project
             </Button>
           </div>
         ))}
-      {view.skills
-        .filter((s) => matches([s.name, s.description, s.github?.repo, s.local].join(" ")))
-        .map((s) => (
-          <div key={s.id} className="space-y-2 border-t border-white/10 pt-3">
-            <div className="flex flex-wrap items-center gap-3">
-              <label>
-                <input
-                  type="checkbox"
-                  checked={s.enabled}
-                  onChange={(e) => execute({ op: "set", id: s.id, enabled: e.target.checked })}
-                />{" "}
-                <strong>{s.name}</strong>
-              </label>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={s.automatic}
-                  disabled={!s.github && !s.local}
-                  onChange={(e) => execute({ op: "set", id: s.id, automatic: e.target.checked })}
-                />{" "}
-                Automatic updates
-              </label>
-              {s.pending && (
-                <Button onClick={() => execute({ op: "update", id: s.id })}>Install update</Button>
-              )}
-              <Button onClick={() => execute({ op: "remove", id: s.id })}>Remove skill</Button>
+        {view.unmanaged
+          .filter((t) => matches(t.name))
+          .map((t) => (
+            <div key={JSON.stringify(t)} className={card}>
+              <div className="flex items-center gap-2">
+                <span className="font-medium text-slate-200">{t.name} · Local</span>
+                <Pill kind="idle">Detected</Pill>
+                <div className="flex-1" />
+                <Toggle
+                  checked
+                  disabled={busy}
+                  label={`${t.name} enabled in ${t.directory}`}
+                  onChange={() => adopt(t, true)}
+                />
+                <Button size="sm" onClick={() => adopt(t, false)}>
+                  Manage skill
+                </Button>
+              </div>
+              <div className="mono break-all text-[10.5px] text-slate-500">
+                {t.directory}/{skillDirectories[t.agent]}/skills/{t.name}
+              </div>
             </div>
-            <p>
-              {s.github?.repo ?? s.local ?? "No update source"}{" "}
-              {s.stars != null && <> · {s.stars.toLocaleString()} repository stars</>}{" "}
-              {s.installs != null && <> · {s.installs.toLocaleString()} installs</>}
-            </p>
-            {!s.github && !s.local && (
-              <Button
-                onClick={() =>
-                  run(async () => {
-                    const path = await api.pickDirectory();
-                    if (path) setView(await api.skills(projectId, { op: "link", id: s.id, path }));
-                  })
-                }
-              >
-                Link update source
-              </Button>
-            )}
-            {s.checked && <small>Last checked {new Date(s.checked).toLocaleString()}</small>}
-            {s.error && <p role="alert">{s.error}</p>}
-            {targets.map((t) => {
-              const p = s.targets.find((p) => p.directory === t.directory && p.agent === t.agent);
-              return (
-                <div key={JSON.stringify(t)}>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={!!p?.selected}
-                      onChange={(e) =>
-                        execute({ op: "target", id: s.id, target: t, selected: e.target.checked })
-                      }
-                    />{" "}
-                    {t.directory}/{skillDirectories[t.agent]}/skills/{s.name}
-                  </label>{" "}
-                  · {p?.error ?? (p?.installed ? "Installed" : "Off")}{" "}
-                  {p?.installed && <small>{p.installed.slice(0, 8)}</small>}{" "}
-                  {p?.error && (
-                    <Button onClick={() => execute({ op: "retry", id: s.id })}>Retry</Button>
-                  )}
-                </div>
-              );
-            })}
-            {targets.some((t) => t.agent === "codex") && (
-              <small>
-                Other agents that read .agents/skills can discover skills installed there.
-              </small>
-            )}
-          </div>
-        ))}
-    </fieldset>
+          ))}
+        {view.skills
+          .filter((s) => matches([s.name, s.description, s.github?.repo, s.local].join(" ")))
+          .map((s) => (
+            <div key={s.id} className={card}>
+              <div className="flex flex-wrap items-center gap-3">
+                <strong className="font-medium text-slate-200">{s.name}</strong>
+                <Pill kind="idle">
+                  {s.pending ? "Update available" : s.enabled ? "Enabled" : "Off"}
+                </Pill>
+                <div className="flex-1" />
+                <Toggle
+                  checked={s.enabled}
+                  disabled={busy}
+                  label={`${s.name} enabled`}
+                  onChange={(enabled) => execute({ op: "set", id: s.id, enabled })}
+                />
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={s.automatic}
+                    disabled={!s.github && !s.local}
+                    onChange={(e) => execute({ op: "set", id: s.id, automatic: e.target.checked })}
+                  />{" "}
+                  Automatic updates
+                </label>
+                {s.pending && (
+                  <Button size="sm" onClick={() => execute({ op: "update", id: s.id })}>
+                    Install update
+                  </Button>
+                )}
+                <Button size="sm" onClick={() => execute({ op: "remove", id: s.id })}>
+                  Remove skill
+                </Button>
+              </div>
+              <p>
+                {s.github?.repo ?? s.local ?? "No update source"}{" "}
+                {s.stars != null && <> · {s.stars.toLocaleString()} repository stars</>}{" "}
+                {s.installs != null && <> · {s.installs.toLocaleString()} installs</>}
+              </p>
+              {!s.github && !s.local && (
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    run(async () => {
+                      const path = await api.pickDirectory();
+                      if (path)
+                        setView(await api.skills(projectId, { op: "link", id: s.id, path }));
+                    })
+                  }
+                >
+                  Link update source
+                </Button>
+              )}
+              {s.checked && <small>Last checked {new Date(s.checked).toLocaleString()}</small>}
+              {s.error && <p role="alert">{s.error}</p>}
+              {[
+                ...targets,
+                ...s.targets.filter(
+                  (p) => !targets.some((t) => t.directory === p.directory && t.agent === p.agent),
+                ),
+              ].map((t) => {
+                const p = s.targets.find((p) => p.directory === t.directory && p.agent === t.agent);
+                return (
+                  <div key={JSON.stringify(t)}>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={!!p?.selected}
+                        onChange={(e) =>
+                          execute({ op: "target", id: s.id, target: t, selected: e.target.checked })
+                        }
+                      />{" "}
+                      {t.directory}/{skillDirectories[t.agent]}/skills/{s.folder ?? s.name}
+                    </label>{" "}
+                    · {p?.error ?? (p?.installed ? "Installed" : "Off")}{" "}
+                    {p?.installed && <small>{p.installed.slice(0, 8)}</small>}{" "}
+                    {p?.error && (
+                      <Button size="sm" onClick={() => execute({ op: "retry", id: s.id })}>
+                        Retry
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+              {targets.some((t) => t.agent === "codex") && (
+                <small>
+                  Other agents that read .agents/skills can discover skills installed there.
+                </small>
+              )}
+            </div>
+          ))}
+      </fieldset>
+    </Section>
   );
 }

@@ -48,6 +48,7 @@ export class SkillManager {
   constructor(
     private root: string,
     private targets: (id: string) => Target[],
+    private discovery = targets,
   ) {}
   private serial<T>(fn: () => Promise<T>) {
     const next = this.queue.then(fn);
@@ -89,7 +90,7 @@ export class SkillManager {
       return;
     }
     const base = await parent(t, want);
-    const dest = path.join(base, safePart(skill.name));
+    const dest = path.join(base, safePart(skill.folder ?? skill.name));
     const backup = path.join(path.dirname(base), ".sekvona-" + skill.id + "-previous");
     // Recover an interrupted directory swap before checking ownership.
     if ((await stat(backup)) && !(await stat(dest))) {
@@ -254,9 +255,10 @@ export class SkillManager {
     return this.serial(async (): Promise<SkillsView> => {
       let skills = await this.read(id);
       const allowed = this.targets(id);
+      const discovery = this.discovery(id);
       if (c.op === "import" || c.op === "github") {
         const adopted =
-          c.op === "import" && c.adopt ? allowed.find((t) => same(t, c.adopt!)) : undefined;
+          c.op === "import" && c.adopt ? discovery.find((t) => same(t, c.adopt!)) : undefined;
         if (c.op === "import" && c.adopt && !adopted) throw Error("Unknown skill target.");
         const snapshot =
           c.op === "github"
@@ -264,8 +266,11 @@ export class SkillManager {
             : { files: await readBundle(await fs.realpath(c.path)), revision: undefined };
         const meta = metadata(snapshot.files),
           version = await this.cache(snapshot.files);
-        const existing = skills.find((s) => s.name === meta.name);
-        if (existing && !(adopted && existing.version === version))
+        const folder = c.op === "import" && adopted ? safePart(path.basename(c.path)) : meta.name;
+        const existing = skills.find(
+          (s) => (s.folder ?? s.name) === folder && s.version === version && s.name === meta.name,
+        );
+        if (!adopted && skills.some((s) => s.name === meta.name && !s.targets.length))
           throw Error("A skill with this name is already managed.");
         if (adopted && (await stat(this.root))) {
           for (const f of await fs.readdir(this.root))
@@ -274,7 +279,7 @@ export class SkillManager {
               if (
                 others.some(
                   (s) =>
-                    s.name === meta.name &&
+                    (s.folder ?? s.name) === folder &&
                     s.targets.some((t) => same(t, adopted) && (t.installed || t.writing)),
                 )
               )
@@ -284,14 +289,15 @@ export class SkillManager {
         if (
           c.op === "import" &&
           adopted &&
-          path.join(await parent(adopted, false), meta.name) !== (await fs.realpath(c.path))
+          path.join(await parent(adopted, false), folder) !== (await fs.realpath(c.path))
         )
-          throw Error("Skill name must match its folder for adoption.");
+          throw Error("Select a real skill directory inside the workspace.");
         const s: Skill = {
           ...meta,
+          folder,
           id: randomUUID(),
           version,
-          enabled: true,
+          enabled: c.op !== "import" || !c.disable,
           automatic: false,
           checked: Date.now(),
           targets: adopted ? [{ ...adopted, selected: true, installed: version }] : [],
@@ -302,7 +308,13 @@ export class SkillManager {
           s.installs = c.installs;
           s.stars = (await repoInfo(c.source.repo).catch(() => undefined))?.stars;
         } else if (!adopted) s.local = await fs.realpath(c.path);
-        if (existing)
+        if (
+          s.enabled &&
+          existing &&
+          adopted &&
+          existing.enabled &&
+          !existing.targets.some((t) => same(t, adopted))
+        )
           existing.targets = [...existing.targets.filter((t) => !same(t, adopted!)), ...s.targets];
         else skills.push(s);
       } else if (c.op === "check") {
@@ -316,7 +328,9 @@ export class SkillManager {
           if (
             metadata(files).name !== s.name ||
             s.targets.some(
-              (t) => path.join(t.directory, skillDirectories[t.agent], "skills", s.name) === local,
+              (t) =>
+                path.join(t.directory, skillDirectories[t.agent], "skills", s.folder ?? s.name) ===
+                local,
             )
           )
             throw Error("Choose a separate source folder with the same skill name.");
@@ -324,7 +338,8 @@ export class SkillManager {
           delete s.github;
           await this.check(s);
         } else if (c.op === "target") {
-          if (!allowed.some((t) => same(t, c.target))) throw Error("Unknown target.");
+          if (![...allowed, ...s.targets].some((t) => same(t, c.target)))
+            throw Error("Unknown target.");
           let t = s.targets.find((t) => same(t, c.target));
           if (!t) {
             t = { directory: c.target.directory, agent: c.target.agent, selected: false };
@@ -352,16 +367,19 @@ export class SkillManager {
         }
       }
       const unmanaged: SkillsView["unmanaged"] = [];
-      for (const t of allowed) {
+      for (const t of discovery) {
         if (!(await stat(t.directory))) continue;
-        const base = await parent(t, false);
-        if (!(await stat(base))) continue;
-        for (const e of await fs.readdir(base, { withFileTypes: true }))
+        const entries = await parent(t, false)
+          .then((base) => fs.readdir(base, { withFileTypes: true }))
+          .catch(() => []);
+        const base = path.join(t.directory, skillDirectories[t.agent], "skills");
+        for (const e of entries)
           if (
             e.isDirectory() &&
             !e.name.startsWith(".") &&
             !skills.some(
-              (s) => s.name === e.name && s.targets.some((p) => p.installed && same(t, p)),
+              (s) =>
+                (s.folder ?? s.name) === e.name && s.targets.some((p) => p.installed && same(t, p)),
             ) &&
             (await stat(path.join(base, e.name, "SKILL.md")))?.isFile()
           )

@@ -127,3 +127,28 @@ test("retry recovers an interrupted update from the previous installation", asyn
   assert.equal(result.skills[0]!.targets[0]?.error, undefined);
   assert.equal(await fs.readFile(path.join(folder, "SKILL.md"), "utf8"), manifest + "updated");
 });
+
+test("discovers externally installed skills without MCP agent selection and can toggle different copies", async (t) => {
+  const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "skill-discover-")));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const target = { directory, agent: "codex" as const };
+  const manager = new SkillManager(
+    path.join(directory, "state"),
+    () => [],
+    () => [target],
+  );
+  const command = manager.command.bind(manager, "project");
+  assert.deepEqual((await command({ op: "list" })).unmanaged, []);
+  for (const name of ["first", "second"]) {
+    const folder = path.join(directory, ".agents", "skills", name);
+    const content = "---\nname: reviews\n---\n" + name;
+    await fs.mkdir(folder, { recursive: true });
+    await fs.writeFile(path.join(folder, "SKILL.md"), content);
+    assert.ok((await command({ op: "list" })).unmanaged.some((skill) => skill.name === name));
+    const view = await command({ op: "import", path: folder, adopt: target, disable: true });
+    await assert.rejects(fs.access(folder));
+    const skill = view.skills.find((skill) => skill.folder === name)!;
+    await command({ op: "set", id: skill.id, enabled: true });
+    assert.equal(await fs.readFile(path.join(folder, "SKILL.md"), "utf8"), content);
+  }
+});
