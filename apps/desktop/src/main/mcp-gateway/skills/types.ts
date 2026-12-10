@@ -22,6 +22,7 @@ export interface GithubSource {
 }
 export interface Skill {
   id: string;
+  folder?: string;
   name: string;
   description: string;
   enabled: boolean;
@@ -53,7 +54,7 @@ export interface SkillsView {
 }
 export type SkillCommand =
   | { op: "list" | "check" }
-  | { op: "import"; path: string; adopt?: Target }
+  | { op: "import"; path: string; adopt?: Target; disable?: boolean }
   | { op: "github"; source: GithubSource; installs?: number }
   | { op: "set"; id: string; enabled?: boolean; automatic?: boolean }
   | { op: "target"; id: string; target: Target; selected: boolean }

@@ -1,4 +1,5 @@
 import ScrollReveal from './ScrollReveal'
+import skillsScreenshot from '../assets/sekvona-skills-demo.png'
 
 const features = [
   {
@@ -20,6 +21,11 @@ const features = [
         <div className="mcp-node">Browser</div>
       </div>
     ),
+  },
+  {
+    badge: 'Skills',
+    title: 'Project Skill Management',
+    body: 'Discover skills in linked folders and manage them alongside MCP servers. Enable skills per project, folder, and agent. Search skills.sh, see GitHub repository stars, and choose manual or automatic updates for each skill.',
   },
   {
     badge: 'Multi-session',
@@ -83,6 +89,19 @@ export default function Features() {
       <div className="inner">
         <ScrollReveal className="features-header">
           <h2 className="section-h2">Inside the workspace</h2>
+        </ScrollReveal>
+        <ScrollReveal>
+          <figure className="app-screenshot">
+            <div className="app-screenshot-stage">
+              <a href={skillsScreenshot} aria-label="Open the full-size Skills screenshot">
+                <img src={skillsScreenshot} alt="Sekvona Skills showing a detected local skill and a managed GitHub skill" width="900" height="415" loading="lazy" />
+              </a>
+            </div>
+            <figcaption>
+              <span>Project skills <span className="caption-detail">/ Demo workspace</span></span>
+              <a href={skillsScreenshot}>View full size</a>
+            </figcaption>
+          </figure>
         </ScrollReveal>
         <div className="features-grid">
           {features.map((f, i) => (
