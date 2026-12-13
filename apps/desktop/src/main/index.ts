@@ -25,6 +25,7 @@ import {
   type ActivityLog,
 } from "@multizen/mcp-server";
 import { SettingsStore, defaultSettingsPath, type AppSettings } from "@multizen/settings-store";
+import { isSyncError } from "@multizen/sync-core";
 import { LinuxSandboxManager, describeSandboxReason } from "./linuxSandbox";
 import type {
   EngineUpdateStatus,
@@ -964,10 +965,8 @@ app.whenReady().then(async () => {
     try {
       return await launchProfile(id);
     } catch (e) {
-      // Electron IPC only serializes Error.message across the process boundary.
-      // Re-throw as a plain Error so the renderer receives a readable string
-      // instead of [object Object].
-      throw new Error(e instanceof Error ? e.message : String(e));
+      // Preserve the message from structured Cloud Sync errors across Electron IPC.
+      throw new Error(e instanceof Error || isSyncError(e) ? e.message : String(e));
     }
   });
   ipcMain.handle("profiles:close", (_e, id: string) => browserDriver.close(id));
