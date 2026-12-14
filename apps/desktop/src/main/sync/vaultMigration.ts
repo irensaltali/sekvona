@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, linkSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, linkSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 
 type Entries = Record<string, string>;
 
@@ -10,6 +10,24 @@ export function needsLegacyVault(platform: string, legacyExists: boolean, curren
 function isEntries(value: unknown): value is Entries {
   return !!value && typeof value === "object" && !Array.isArray(value) &&
     Object.values(value).every(entry => typeof entry === "string");
+}
+
+function parseEntries(source: string): Entries {
+  const vault = JSON.parse(source);
+  if (vault?.version !== 1 || !isEntries(vault.entries)) throw new Error("Invalid credential vault");
+  return vault.entries;
+}
+
+// Recover a complete missing set only. Never mix keys from different accounts.
+export function canRecoverSync(legacyPath: string, destination: string, refs: string[]): boolean {
+  const legacy = parseEntries(readFileSync(legacyPath, "utf8"));
+  const current = parseEntries(readFileSync(destination, "utf8"));
+  return hasMissingSyncSet(legacy, current, refs);
+}
+
+function hasMissingSyncSet(legacy: Entries, current: Entries, refs: string[]): boolean {
+  return refs.length === 3 && new Set(refs).size === 3 &&
+    refs.every(name => Object.hasOwn(legacy, name) && !Object.hasOwn(current, name));
 }
 
 export function sealEntries(
@@ -27,13 +45,20 @@ export async function migrateVault(
   legacyPath: string, destination: string, decrypt: (bytes: Buffer) => string,
   seal: (entries: Entries) => Entries | Promise<Entries>,
   onStage?: (stage: string) => void,
+  syncRefs?: string[],
 ): Promise<void> {
   onStage?.("reading the original vault");
   const source = readFileSync(legacyPath, "utf8");
-  const vault = JSON.parse(source);
-  if (vault?.version !== 1 || !isEntries(vault.entries)) throw new Error("Invalid legacy vault");
+  const legacy = parseEntries(source);
+  const snapshot = syncRefs ? readFileSync(destination, "utf8") : undefined;
+  const current = snapshot === undefined ? {} : parseEntries(snapshot);
+  const names = syncRefs ?? Object.keys(legacy);
+  if (syncRefs && !hasMissingSyncSet(legacy, current, syncRefs)) {
+    throw new Error("Cloud Sync credentials changed before recovery");
+  }
   onStage?.("decrypting with MultiZen Safe Storage");
-  const plain = Object.fromEntries(Object.entries(vault.entries as Entries).map(([name, encoded]) => {
+  const plain = Object.fromEntries(names.map(name => {
+    const encoded = legacy[name]!;
     const bytes = Buffer.from(encoded, "base64");
     if (bytes.toString("base64") !== encoded) throw new Error("Invalid legacy ciphertext");
     return [name, decrypt(bytes)];
@@ -44,7 +69,7 @@ export async function migrateVault(
       Object.keys(plain).some(name => !Object.hasOwn(entries, name))) throw new Error("Incomplete migration");
 
   onStage?.("saving the new vault");
-  const payload = JSON.stringify({version: 1, entries});
+  const payload = JSON.stringify({version: 1, entries: { ...current, ...entries }});
   const staging = destination + "." + randomUUID() + ".tmp";
   const fd = openSync(staging, "wx", 0o600);
   try {
@@ -57,9 +82,13 @@ export async function migrateVault(
     if (readFileSync(staging, "utf8") !== payload || readFileSync(legacyPath, "utf8") !== source) {
       throw new Error("Vault changed during migration");
     }
-    // Publish only a complete file. An existing Sekvona vault always wins.
+    if (snapshot !== undefined) {
+      if (readFileSync(destination, "utf8") !== snapshot) throw new Error("Sekvona vault changed");
+      renameSync(staging, destination);
+      return;
+    }
     linkSync(staging, destination);
   } finally {
-    unlinkSync(staging);
+    if (existsSync(staging)) unlinkSync(staging);
   }
 }
