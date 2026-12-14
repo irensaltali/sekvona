@@ -132,34 +132,30 @@ export async function unpackToStore(input: UnpackToStoreInput): Promise<Extensio
     const name = await resolveName(manifest, root);
 
     const finalDir = storeEntryDir(storeRoot, id, version);
-    if (existsSync(finalDir)) {
-      // Already in the store (same id+version) — verify content hash matches
-      // before reusing, to prevent a different import claiming the same id+version
-      // and returning while Chromium loads unrelated bytes already on disk.
-      const existingHash = await contentHashId(finalDir).catch(() => null);
-      const incomingHash = await contentHashId(root);
-      if (existingHash !== null && existingHash !== incomingHash) {
-        throw new Error(
-          `Extension id+version collision: existing store entry has different contents (id=${id}, version=${version}).`,
-        );
-      }
-      // Hashes match (or existing unreadable) — reuse, discard our stage.
-      await rm(staging, { recursive: true, force: true }).catch(() => {});
-    } else {
+    let reuse = existsSync(finalDir);
+    if (!reuse) {
       await mkdir(join(finalDir, ".."), { recursive: true });
       try {
         await rename(root, finalDir);
       } catch (e) {
-        // A concurrent installer may have published the same entry between our
-        // existsSync check and rename — treat an existing target as success.
-        if (existsSync(finalDir)) {
-          await rm(staging, { recursive: true, force: true }).catch(() => {});
-        } else {
-          throw e;
-        }
+        // A concurrent install must pass the same comparison as a cached entry.
+        if (!existsSync(finalDir)) throw e;
+        reuse = true;
       }
-      if (root !== staging) await rm(staging, { recursive: true, force: true }).catch(() => {});
     }
+    if (reuse) {
+      // Chromium may remove this Web Store bookkeeping file after first load.
+      // Keep it in the archive and in the identity hash for keyless imports.
+      const ignoredFile = origin === "web-store" ? "_metadata/verified_contents.json" : undefined;
+      const existingHash = await contentHashId(finalDir, ignoredFile);
+      const incomingHash = await contentHashId(root, ignoredFile);
+      if (existingHash !== incomingHash) {
+        throw new Error(
+          `Extension id+version collision: existing store entry has different contents (id=${id}, version=${version}).`,
+        );
+      }
+    }
+    if (reuse || root !== staging) await rm(staging, { recursive: true, force: true }).catch(() => {});
 
     return {
       id,
@@ -330,18 +326,18 @@ function hashToId(hash: Buffer): string {
  * shared store entry. Hashes each file's relative path + contents in sorted
  * order so the result is independent of filesystem walk order.
  */
-async function contentHashId(dir: string): Promise<string> {
+async function contentHashId(dir: string, ignoredFile?: string): Promise<string> {
   const files: string[] = [];
   const stack = ["."];
   while (stack.length) {
     const rel = stack.pop()!;
     const abs = rel === "." ? dir : join(dir, rel);
-    const entries = await readdir(abs, { withFileTypes: true }).catch(() => []);
+    const entries = await readdir(abs, { withFileTypes: true });
     for (const e of entries) {
       if (e.isSymbolicLink()) continue; // never follow symlinks (DoS / escape)
       const childRel = rel === "." ? e.name : `${rel}/${e.name}`;
       if (e.isDirectory()) stack.push(childRel);
-      else if (e.isFile()) files.push(childRel);
+      else if (e.isFile() && childRel !== ignoredFile) files.push(childRel);
     }
   }
   files.sort();
