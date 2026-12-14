@@ -2,11 +2,11 @@ import { BRAND } from "./brand";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, shell } from "electron";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
-import { migrateVault, needsLegacyVault, sealEntries } from "./sync/vaultMigration.ts";
+import { canRecoverSync, migrateVault, needsLegacyVault, sealEntries } from "./sync/vaultMigration.ts";
 import {
   ProfileManager,
   exportProfile,
@@ -24,7 +24,7 @@ import {
   type ActivityEvent,
   type ActivityLog,
 } from "@multizen/mcp-server";
-import { SettingsStore, defaultSettingsPath, type AppSettings } from "@multizen/settings-store";
+import { SettingsStore, defaultSettingsPath, normalizeSync, type AppSettings } from "@multizen/settings-store";
 import { isSyncError } from "@multizen/sync-core";
 import { LinuxSandboxManager, describeSandboxReason } from "./linuxSandbox";
 import type {
@@ -230,10 +230,22 @@ const vaultPath = isMac ? join(userDataDir, "data", "sync", "sekvona-credentials
 const sealSwitch = "sekvona-seal-migration";
 const skipMigrationSwitch = "sekvona-skip-vault-migration";
 const sealOnly = isMac && app.commandLine.hasSwitch(sealSwitch);
-const migrate =
-  !sealOnly &&
-  !app.commandLine.hasSwitch(skipMigrationSwitch) &&
-  needsLegacyVault(process.platform, existsSync(legacyVault), existsSync(vaultPath));
+const checkVault = isMac && !sealOnly && !app.commandLine.hasSwitch(skipMigrationSwitch);
+function missingSyncRefs(): string[] | undefined {
+  if (!checkVault || !existsSync(legacyVault) || !existsSync(vaultPath)) return;
+  try {
+    const settings = JSON.parse(readFileSync(defaultSettingsPath(userDataDir), "utf8"));
+    const sync = normalizeSync(settings?.sync);
+    if (!sync.enabled) return;
+    const refs = [sync.kopiaPasswordRef, sync.s3AccessKeyIdRef, sync.s3SecretAccessKeyRef];
+    if (canRecoverSync(legacyVault, vaultPath, refs)) return refs;
+  } catch {
+    // An unreadable settings file or vault must never trigger automatic recovery.
+  }
+}
+const syncRefs = missingSyncRefs();
+const migrate = checkVault && (syncRefs !== undefined ||
+  needsLegacyVault(process.platform, existsSync(legacyVault), existsSync(vaultPath)));
 app.setName(isMac && !migrate ? BRAND.name : BRAND.compatibility.storageName);
 app.setAboutPanelOptions({
   applicationName: BRAND.name,
@@ -283,6 +295,22 @@ app.whenReady().then(async () => {
       app.exit(0);
       return;
     }
+    const skipRecovery = () => {
+      // Start a fresh process with the Sekvona Keychain identity.
+      app.relaunch({ args: [...process.argv.slice(1), "--" + skipMigrationSwitch] });
+      app.exit(0);
+    };
+    if (syncRefs) {
+      const { response } = await dialog.showMessageBox({
+        type: "question",
+        message: "Recover Cloud Sync credentials from MultiZen?",
+        detail: "The original vault contains the missing S3 keys and backup password. Recover them if you still use the same storage account and bucket.",
+        buttons: ["Recover", "Skip for now"],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      if (response !== 0) return skipRecovery();
+    }
     let stage = "preparing migration";
     try {
       const isolatedDir = mkdtempSync(join(tmpdir(), "sekvona-vault-"));
@@ -312,7 +340,7 @@ app.whenReady().then(async () => {
               });
             child.stdin?.on("error", reject);
             child.stdin?.end(JSON.stringify(plain));
-          }), currentStage => { stage = currentStage; });
+          }), currentStage => { stage = currentStage; }, syncRefs);
       } finally {
         rmSync(isolatedDir, { recursive: true, force: true });
       }
@@ -325,12 +353,7 @@ app.whenReady().then(async () => {
         buttons: ["Quit", "Continue without recovery"],
         cancelId: 0,
       });
-      if (response === 1) {
-        // Start a fresh process with the Sekvona Keychain identity.
-        app.relaunch({ args: [...process.argv.slice(1), "--" + skipMigrationSwitch] });
-        app.exit(0);
-        return;
-      }
+      if (response === 1) return skipRecovery();
       app.exit(1);
       return;
     }

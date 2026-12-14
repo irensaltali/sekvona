@@ -14,7 +14,7 @@ Native macOS ICNS and PNG sizes from 16 to 1024 pixels are generated from `mark.
 
 ## Compatibility
 
-The display name is Sekvona. The production bundle ID stays `com.multizen.desktop`. The profile and settings directory stays in place. On macOS, when the Sekvona vault is absent, the app migrates the legacy credential vault into a separate file encrypted with Sekvona Safe Storage, verifies every entry, and relaunches. It keeps the original encrypted vault as a recovery copy. An existing Sekvona vault always takes precedence. An explicit `--user-data-dir` selects an isolated test directory.
+The display name is Sekvona. The production bundle ID stays `com.multizen.desktop`. The profile and settings directory stays in place. On macOS, when the Sekvona vault is absent, the app migrates the legacy credential vault into a separate file encrypted with Sekvona Safe Storage, verifies every entry, and relaunches. It keeps the original encrypted vault as a recovery copy. If Cloud Sync is enabled and all three sync credentials are missing from an existing Sekvona vault, the app offers to recover just those credentials from the original vault. An explicit `--user-data-dir` selects an isolated test directory.
 
 Internal `@multizen/*` package names, IPC channels, cloud object paths, archive extensions and managed agent configuration markers remain stable. These are persistence contracts, not user-facing branding. Cloud Sync, MCP gateway, OAuth and credential backups remain part of the fork and regression suite.
 
