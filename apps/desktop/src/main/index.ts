@@ -120,8 +120,7 @@ let engineRegistry: EngineRegistry;
 let updater: UpdaterService;
 let engineUpdater: EngineUpdateService;
 let extensionsService: ExtensionsService;
-/** Recent companion installs, to de-dupe the marker's retry logs. */
-const recentCompanionInstalls = new Set<string>();
+const pendingCompanionInstalls = new Set<string>();
 let activityLog: ActivityLog;
 let settingsStore: SettingsStore;
 let httpTransport: HttpTransport | null = null;
@@ -510,51 +509,50 @@ app.whenReady().then(async () => {
     // The companion's "Add to Sekvona" button routes here (profile-scoped).
     // Confirm natively first: any script on the store page could trigger the
     // channel, so an explicit OS dialog makes a drive-by install impossible.
-    onCompanionInstall: (profileId, extensionId) => {
-      // De-dupe: the companion logs the marker a few times to beat a race, so
-      // ignore repeats of the same {profile,extension} within a short window.
-      const dedupeKey = `${profileId}:${extensionId}`;
-      if (recentCompanionInstalls.has(dedupeKey)) return;
-      recentCompanionInstalls.add(dedupeKey);
-      setTimeout(() => recentCompanionInstalls.delete(dedupeKey), 15000);
-      void (async () => {
+    onCompanionInstall: async (profileId, extensionId, respond) => {
+      const key = `${profileId}:${extensionId}`;
+      if (pendingCompanionInstalls.has(key)) return respond("cancelled");
+      pendingCompanionInstalls.add(key);
+      let installed = false;
+      try {
         const profile = profileManager.get(profileId);
-        const choice = await dialog.showMessageBox(mainWindow!, {
+        if (!profile) throw new Error("Profile no longer exists.");
+        await respond("confirm");
+        if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+        const parent = mainWindow!;
+        if (parent.isMinimized()) parent.restore();
+        parent.show();
+        parent.focus();
+        const choice = await dialog.showMessageBox(parent, {
           type: "question",
           buttons: ["Add to Sekvona", "Cancel"],
           defaultId: 0,
           cancelId: 1,
           message: "Add this extension to the profile?",
-          detail: `Extension ${extensionId} will be installed into "${profile?.name ?? profileId}" and load on the next launch.`,
+          detail: `Install ${extensionId} in "${profile.name}"? The profile will restart to load the extension.`,
         });
-        if (choice.response !== 0) return;
-        try {
-          const extension = await extensionsService.installFromWebStore(profileId, extensionId);
-          profileManager.markSyncDirty(profileId, true);
-          sendToRenderer("extensions:installed", { ok: true, profileId, extension });
-          // Apply immediately: Chromium only reads --load-extension at startup,
-          // so relaunch the profile (session restore brings tabs back) instead
-          // of making the user close + reopen it by hand.
-          if (browserDriver.isRunning(profileId)) {
-            await browserDriver.close(profileId).catch(() => {});
-            await launchProfile(profileId).catch((e: unknown) => {
-              // The profile is now closed and didn't reopen — tell the user so
-              // they're not left wondering where their browser went.
-              sendToRenderer("extensions:installed", {
-                ok: false,
-                profileId,
-                error: `Added it, but the profile didn't reopen — launch it again. (${(e as Error).message})`,
-              });
-            });
-          }
-        } catch (e) {
-          sendToRenderer("extensions:installed", {
-            ok: false,
-            profileId,
-            error: (e as Error).message,
-          });
+        if (choice.response !== 0) return respond("cancelled");
+        await respond("installing");
+        const extension = await extensionsService.installFromWebStore(profileId, extensionId);
+        installed = true;
+        await respond("installed");
+        profileManager.markSyncDirty(profileId, true);
+        sendToRenderer("extensions:installed", { ok: true, profileId, extension });
+        if (browserDriver.isRunning(profileId)) {
+          await browserDriver.close(profileId);
+          await launchProfile(profileId);
         }
-      })();
+      } catch (e) {
+        if (!installed) await respond("failed");
+        const message = e instanceof Error || isSyncError(e) ? e.message : String(e);
+        sendToRenderer("extensions:installed", {
+          ok: false,
+          profileId,
+          error: installed ? `Extension saved. Reopen the profile manually. (${message})` : message,
+        });
+      } finally {
+        pendingCompanionInstalls.delete(key);
+      }
     },
   });
 

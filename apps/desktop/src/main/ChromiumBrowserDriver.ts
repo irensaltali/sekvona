@@ -93,7 +93,11 @@ export interface ChromiumBrowserDriverOptions {
    * inside a running profile. `profileId` is the profile that made the call
    * (the CDP session is profile-scoped). The host installs the extension.
    */
-  onCompanionInstall?: (profileId: ProfileId, extensionId: string) => void;
+  onCompanionInstall?: (
+    profileId: ProfileId,
+    extensionId: string,
+    respond: (state: "confirm" | "cancelled" | "installing" | "installed" | "failed") => Promise<void>,
+  ) => Promise<void>;
   /** Root of the shared extension store, e.g. `<userData>/data/extension-store`.
    *  Used to resolve shared extension references to their on-disk load dir. */
   extensionStoreRoot: string;
@@ -146,7 +150,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
   private readonly profileManager: ProfileManager;
   private readonly engineRegistry: EngineRegistry;
   private readonly getDefaultEngine: () => BrowserEngine;
-  private readonly onCompanionInstall?: (profileId: ProfileId, extensionId: string) => void;
+  private readonly onCompanionInstall?: NonNullable<ChromiumBrowserDriverOptions["onCompanionInstall"]>;
   private readonly extensionStoreRoot: string;
   private readonly resolveSandboxDecision?: (ctx: {
     engine: BrowserEngine;
@@ -747,16 +751,14 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     // signal belongs to this profileId — no cross-profile ambiguity.
     if (this.onCompanionInstall) {
       void session.watchUrlForBinding({
-        urlIncludes: "chromewebstore.google.com",
-        onPayload: (payload) => {
-          try {
-            const parsed = JSON.parse(payload) as { id?: string };
-            if (parsed.id) this.onCompanionInstall?.(profileId, parsed.id);
-          } catch {
-            // ignore malformed payloads
+        origin: "https://chromewebstore.google.com",
+        onPayload: async (payload, respond) => {
+          const parsed = JSON.parse(payload) as { id?: string };
+          if (typeof parsed.id === "string" && /^[a-p]{32}$/.test(parsed.id)) {
+            await this.onCompanionInstall?.(profileId, parsed.id, respond);
           }
         },
-      });
+      }).catch((error) => console.warn("[sekvona] Store companion unavailable:", error));
     }
 
     // Watch for "no more page targets" via CDP. On macOS Chrome stays alive
