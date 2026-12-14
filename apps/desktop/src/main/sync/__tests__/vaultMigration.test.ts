@@ -5,14 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { migrateVault, needsLegacyVault, sealEntries } from "../vaultMigration.ts";
 
-test("only the bridge release opens an existing unmigrated Mac vault", () => {
-  for (const [platform, version, old, current, expected] of [
-    ["darwin", "0.5.5", true, false, true],
-    ["darwin", "0.5.5", true, true, false],
-    ["darwin", "0.5.5", false, false, false],
-    ["darwin", "0.5.6", true, false, false],
-    ["linux", "0.5.5", true, false, false],
-  ] as const) assert.equal(needsLegacyVault(platform, version, old, current), expected);
+test("Mac upgrades recover legacy credentials only when the current vault is absent", () => {
+  assert.equal(needsLegacyVault("darwin", true, false), true);
+  assert.equal(needsLegacyVault("darwin", true, true), false);
+  assert.equal(needsLegacyVault("darwin", false, false), false);
+  assert.equal(needsLegacyVault("linux", true, false), false);
+  assert.equal(needsLegacyVault("win32", true, false), false);
 });
 
 test("commits only a fully verified vault and preserves the source for retry", async t => {

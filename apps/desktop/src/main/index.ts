@@ -228,8 +228,12 @@ const legacyVault = join(userDataDir, "data", "sync", "credentials.vault");
 const isMac = process.platform === "darwin";
 const vaultPath = isMac ? join(userDataDir, "data", "sync", "sekvona-credentials.vault") : legacyVault;
 const sealSwitch = "sekvona-seal-migration";
-const sealOnly = isMac && app.getVersion() === "0.5.5" && app.commandLine.hasSwitch(sealSwitch);
-const migrate = !sealOnly && needsLegacyVault(process.platform, app.getVersion(), existsSync(legacyVault), existsSync(vaultPath));
+const skipMigrationSwitch = "sekvona-skip-vault-migration";
+const sealOnly = isMac && app.commandLine.hasSwitch(sealSwitch);
+const migrate =
+  !sealOnly &&
+  !app.commandLine.hasSwitch(skipMigrationSwitch) &&
+  needsLegacyVault(process.platform, existsSync(legacyVault), existsSync(vaultPath));
 app.setName(isMac && !migrate ? BRAND.name : BRAND.compatibility.storageName);
 app.setAboutPanelOptions({
   applicationName: BRAND.name,
@@ -313,12 +317,20 @@ app.whenReady().then(async () => {
         rmSync(isolatedDir, { recursive: true, force: true });
       }
     } catch {
-      await dialog.showMessageBox({
+      const { response } = await dialog.showMessageBox({
         type: "error",
         title: "Sekvona credential migration",
         message: `Sekvona stopped while ${stage}.`,
-        detail: "Your original vault is still available. Reopen Sekvona to retry.",
+        detail: "Your original vault is still available. Reopen Sekvona to retry. Continuing without these credentials may prevent synced profiles from opening.",
+        buttons: ["Quit", "Continue without recovery"],
+        cancelId: 0,
       });
+      if (response === 1) {
+        // Start a fresh process with the Sekvona Keychain identity.
+        app.relaunch({ args: [...process.argv.slice(1), "--" + skipMigrationSwitch] });
+        app.exit(0);
+        return;
+      }
       app.exit(1);
       return;
     }
