@@ -3,8 +3,8 @@ import { closeSync, fsyncSync, linkSync, openSync, readFileSync, unlinkSync, wri
 
 type Entries = Record<string, string>;
 
-export function needsLegacyVault(platform: string, version: string, legacyExists: boolean, migrated: boolean): boolean {
-  return platform === "darwin" && version === "0.5.5" && legacyExists && !migrated;
+export function needsLegacyVault(platform: string, legacyExists: boolean, currentExists: boolean): boolean {
+  return platform === "darwin" && legacyExists && !currentExists;
 }
 
 function isEntries(value: unknown): value is Entries {
