@@ -15,27 +15,44 @@
     return m ? m[1] : null;
   }
 
-  // Channel to Sekvona: write the id to a DOM attribute on <html>. CloakBrowser
-  // puts this content script in an isolated world, but the DOM is shared, so the
-  // host (which polls via CDP) reads it. Stamp a nonce so repeats are distinct.
-  function signalHost(id) {
-    try {
-      document.documentElement.setAttribute(
-        "data-mz-add-ext",
-        JSON.stringify({ id: id, n: Date.now() }),
-      );
-      return true;
-    } catch (e) {
-      return false;
-    }
-  }
+  function requestInstall(btn, id) {
+    const root = document.documentElement;
+    const request = JSON.stringify({ id, n: Date.now() });
+    const background = btn.dataset.originalBackground;
+    btn.disabled = true;
+    btn.textContent = "Contacting Sekvona…";
 
-  function setState(btn, text, tone) {
-    btn.textContent = text;
-    btn.style.pointerEvents = "none";
-    btn.style.opacity = "0.9";
-    if (tone === "ok") btn.style.background = "#16a34a";
-    if (tone === "err") btn.style.background = "#b91c1c";
+    function finish(label, color, installed = false) {
+      observer.disconnect();
+      clearTimeout(timer);
+      if (root.getAttribute("data-mz-request") === request) {
+        root.removeAttribute("data-mz-request");
+        root.removeAttribute("data-mz-status");
+        root.removeAttribute("data-mz-add-ext");
+      }
+      btn.disabled = installed;
+      btn.textContent = label;
+      btn.style.background = color || background;
+    }
+
+    const observer = new MutationObserver(function () {
+      if (root.getAttribute("data-mz-request") !== request || extractId() !== id) {
+        finish("Add to Sekvona");
+        return;
+      }
+      const status = root.getAttribute("data-mz-status");
+      clearTimeout(timer);
+      if (status === "cancelled") return finish("Add to Sekvona");
+      if (status === "failed") return finish("Install failed · Retry", "#b91c1c");
+      if (status === "installed") return finish("Added to Sekvona", "#16a34a", true);
+      btn.textContent = status === "confirm" ? "Confirm in Sekvona" : "Installing…";
+      timer = setTimeout(() => finish("Check Sekvona · Retry"), 120000);
+    });
+    let timer = setTimeout(() => finish("No response · Retry", "#b91c1c"), 10000);
+    root.removeAttribute("data-mz-status");
+    root.setAttribute("data-mz-request", request);
+    observer.observe(root, { attributes: true, attributeFilter: ["data-mz-status"] });
+    root.setAttribute("data-mz-add-ext", request);
   }
 
   function makeButton() {
@@ -61,6 +78,7 @@
       "box-shadow:0 1px 2px rgba(60,64,67,0.30),0 1px 3px 1px rgba(60,64,67,0.15)",
       "transition:filter 120ms ease",
     ].join(";");
+    btn.dataset.originalBackground = btn.style.background;
     btn.addEventListener("mouseenter", function () {
       btn.style.filter = "brightness(1.07)";
     });
@@ -70,12 +88,7 @@
     btn.addEventListener("click", function () {
       // Read the id at click time — the store is an SPA and may have navigated.
       const id = extractId();
-      if (!id) {
-        setState(btn, "Couldn't read extension ID", "err");
-        return;
-      }
-      signalHost(id);
-      setState(btn, "Adding… (reopening profile)", "ok");
+      if (id) requestInstall(btn, id);
     });
     return btn;
   }

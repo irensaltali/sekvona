@@ -257,107 +257,96 @@ export class CdpSession {
   }
 
   /**
-   * Watch for a companion signal on page targets whose URL contains
-   * `urlIncludes`. Channel: the content script writes the payload to
-   * `<html data-mz-add-ext="…">` and the host polls it via Runtime.evaluate.
-   *
-   * Why DOM, not a CDP binding/console: CloakBrowser puts content scripts in an
-   * ISOLATED world (it ignores manifest `world:MAIN`) and suppresses console
-   * CDP events, so neither bindings nor console reach the host. The DOM is
-   * shared across worlds and Runtime.evaluate works, so this is the reliable
-   * path. Polling is scoped to matching page targets only (never the user's
-   * normal browsing) and torn down on close().
+   * Use the browser socket so closing the original tab cannot disconnect the
+   * companion. Only attach to store pages and communicate through shared DOM
+   * attributes, which also work in isolated content-script worlds.
    */
   async watchUrlForBinding(opts: {
-    urlIncludes: string;
-    onPayload: (payload: string) => void;
+    origin: string;
+    onPayload: (payload: string, respond: (state: string) => Promise<void>) => Promise<void>;
   }): Promise<void> {
-    const client = this.require();
-    const { Target } = client;
-    const ATTR = "data-mz-add-ext";
-    const armed = new Map<string, NodeJS.Timeout>();
-    this.teardowns.push(() => {
-      for (const iv of armed.values()) clearInterval(iv);
+    const endpoint = { host: this.opts.host ?? "localhost", port: this.opts.port };
+    type Watch = { timer?: NodeJS.Timeout; sessionId?: string };
+    const armed = new Map<string, Watch>();
+    let closed = false;
+    let client: CDP.Client | undefined;
+    const stop = () => {
+      closed = true;
+      for (const watch of armed.values()) clearInterval(watch.timer);
       armed.clear();
-    });
+      void client?.close().catch(() => {});
+    };
+    this.teardowns.push(stop);
+    const { webSocketDebuggerUrl } = await CDP.Version(endpoint);
+    if (closed) return;
+    const browser = await CDP({ ...endpoint, target: webSocketDebuggerUrl });
+    client = browser;
+    if (closed) return stop();
 
+    const origin = JSON.stringify(opts.origin);
     const poll = async (sessionId: string): Promise<void> => {
+      const evaluate = (expression: string) =>
+        browser.send("Runtime.evaluate", { expression, returnByValue: true }, sessionId);
       try {
-        const r = (await client.send(
-          "Runtime.evaluate",
-          {
-            expression: `(function(){var e=document.documentElement,v=e.getAttribute('${ATTR}');if(v)e.removeAttribute('${ATTR}');return v;})()`,
-            returnByValue: true,
-          },
-          sessionId,
-        )) as { result?: { value?: unknown } };
-        const v = r?.result?.value;
-        if (typeof v === "string" && v) {
-          opts.onPayload(v);
-        }
+        const result = await evaluate(`(() => {
+          if (location.origin !== ${origin}) return;
+          const root = document.documentElement;
+          const request = root.getAttribute("data-mz-add-ext");
+          if (request) root.removeAttribute("data-mz-add-ext");
+          return request;
+        })()`) as { result?: { value?: unknown } };
+        const request = result.result?.value;
+        if (typeof request !== "string" || !request || request.length > 256 || closed) return;
+        await opts.onPayload(request, async (state) => {
+          // A restart or navigation can close the tab before the reply arrives.
+          await evaluate(`(() => {
+            const root = document.documentElement;
+            if (location.origin === ${origin} &&
+                root.getAttribute("data-mz-request") === ${JSON.stringify(request)}) {
+              root.setAttribute("data-mz-status", ${JSON.stringify(state)});
+            }
+          })()`).catch(() => {});
+        });
       } catch {
-        // session gone / navigating — ignore
+        // A navigation can invalidate the execution context for this tick.
       }
     };
 
-    const arm = (targetId: string, sessionId: string): void => {
-      if (armed.has(targetId)) return;
-      const interval = setInterval(() => void poll(sessionId), 600);
-      armed.set(targetId, interval);
-    };
-    const disarm = (targetId: string): void => {
-      const interval = armed.get(targetId);
-      if (interval) {
-        clearInterval(interval);
-        armed.delete(targetId);
+    const disarm = (targetId: string) => {
+      const watch = armed.get(targetId);
+      if (!watch) return;
+      armed.delete(targetId);
+      clearInterval(watch.timer);
+      if (watch.sessionId) {
+        void browser.Target.detachFromTarget({ sessionId: watch.sessionId }).catch(() => {});
       }
     };
-
-    const evaluate = async (
-      targetInfo: { targetId: string; type?: string; url?: string },
-      sessionId?: string,
-    ): Promise<void> => {
-      const isPage = targetInfo.type === undefined || targetInfo.type === "page";
-      const matches = isPage && !!targetInfo.url?.includes(opts.urlIncludes);
-      if (matches) {
-        if (armed.has(targetInfo.targetId)) return;
-        let sid = sessionId;
-        if (!sid) {
-          try {
-            sid = (await Target.attachToTarget({ targetId: targetInfo.targetId, flatten: true }))
-              .sessionId;
-          } catch {
-            return;
-          }
+    const track = async ({ targetInfo }: { targetInfo: { targetId: string; type: string; url: string } }) => {
+      const { targetId, type, url } = targetInfo;
+      if (type !== "page" || !url.startsWith(opts.origin + "/")) return disarm(targetId);
+      if (closed || armed.has(targetId)) return;
+      const watch: Watch = {};
+      armed.set(targetId, watch);
+      try {
+        const { sessionId } = await browser.Target.attachToTarget({ targetId, flatten: true });
+        if (armed.get(targetId) !== watch) {
+          await browser.Target.detachFromTarget({ sessionId });
+          return;
         }
-        arm(targetInfo.targetId, sid);
-      } else {
-        disarm(targetInfo.targetId);
+        watch.sessionId = sessionId;
+        watch.timer = setInterval(() => void poll(sessionId), 600);
+      } catch {
+        if (armed.get(targetId) === watch) disarm(targetId);
       }
     };
-
-    await Target.setDiscoverTargets({ discover: true });
-    client.on(
-      "Target.targetInfoChanged",
-      (p: { targetInfo: { targetId: string; url?: string } }) => {
-        void evaluate(p.targetInfo);
-      },
-    );
-    client.on(
-      "Target.attachedToTarget",
-      (p: { sessionId: string; targetInfo: { targetId: string; url?: string } }) => {
-        void evaluate(p.targetInfo, p.sessionId);
-      },
-    );
-    client.on("Target.targetDestroyed", (p: { targetId: string }) => {
-      disarm(p.targetId);
+    browser.on("Target.targetCreated", track);
+    browser.on("Target.targetInfoChanged", track);
+    browser.on("Target.targetDestroyed", ({ targetId }: { targetId: string }) => disarm(targetId));
+    browser.on("disconnect", () => {
+      client = undefined;
+      stop();
     });
-    try {
-      const { targetInfos } = await Target.getTargets();
-      for (const t of targetInfos) await evaluate(t);
-    } catch {
-      // best-effort
-    }
+    await browser.Target.setDiscoverTargets({ discover: true });
   }
 
   private require(): CDP.Client {

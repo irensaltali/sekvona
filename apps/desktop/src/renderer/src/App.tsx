@@ -67,8 +67,8 @@ export function App(): JSX.Element {
     return window.multizen.extensions.onInstalled((e) => {
       showToast(
         e.ok
-          ? `Added "${e.extension.name}" — relaunch the profile to apply`
-          : `Extension install failed: ${e.error}`,
+          ? `Added "${e.extension.name}"`
+          : `Extension: ${e.error}`,
       );
     });
   }, []);
