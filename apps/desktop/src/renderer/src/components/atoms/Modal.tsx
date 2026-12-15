@@ -87,16 +87,12 @@ export function Modal({
     // Block concurrent dismiss attempts while the gate is awaited.
     setClosing(true);
     try {
-      if (confirmClose) {
-        const ok = await confirmClose();
-        if (!ok) {
-          setClosing(false);
-          return;
-        }
-      }
+      if (confirmClose && !(await confirmClose())) return;
       onClose();
     } catch {
       // confirmClose threw — treat as "don't close".
+    } finally {
+      // Controlled dialogs can stay mounted between openings.
       setClosing(false);
     }
   }, [confirmClose, onClose, closing]);
