@@ -50,12 +50,13 @@ export interface Candidate {
 }
 export interface SkillsView {
   skills: Skill[];
+  claudePersonal?: { name: string; kind: "skill" | "command"; path: string }[];
   unmanaged: (Target & { name: string })[];
 }
 export type SkillCommand =
   | { op: "list" | "check" }
-  | { op: "import"; path: string; adopt?: Target; disable?: boolean }
-  | { op: "github"; source: GithubSource; installs?: number }
+  | { op: "import"; path: string; targets?: Target[]; adopt?: Target; disable?: boolean }
+  | { op: "github"; source: GithubSource; targets?: Target[]; installs?: number }
   | { op: "set"; id: string; enabled?: boolean; automatic?: boolean }
   | { op: "target"; id: string; target: Target; selected: boolean }
   | { op: "link"; id: string; path: string }
@@ -63,5 +64,8 @@ export type SkillCommand =
 export interface SkillsApi {
   skills(project: string, command: SkillCommand): Promise<SkillsView>;
   searchSkills(query: string): Promise<Candidate[]>;
-  inspectSkillRepo(repo: string, skill?: string): Promise<{ stars: number; sources: GithubSource[]; preview?: string }>;
+  inspectSkillRepo(
+    repo: string,
+    skill?: string,
+  ): Promise<{ stars: number; sources: GithubSource[]; preview?: string }>;
 }
