@@ -84,6 +84,7 @@ test("catalog metrics and multi-skill GitHub repositories use the selected subdi
   const revision = "a".repeat(40);
   t.mock.method(globalThis, "fetch", async (input: URL | string) => {
     const url = String(input);
+    if (url === "https://raw.githubusercontent.com/foo/bar/main/b/SKILL.md") return new Response("Skill B");
     if (url.includes("raw.githubusercontent")) return new Response("content");
     const body = url.includes("api/search")
       ? { skills: [{ source: "foo/bar", skillId: "b", installs: 12 }] }
@@ -99,6 +100,8 @@ test("catalog metrics and multi-skill GitHub repositories use the selected subdi
   const repo = await inspectRepo("https://github.com/foo/bar");
   assert.equal(repo.stars, 4);
   assert.equal(repo.sources.length, 2);
+  const inspected = await inspectRepo("foo/bar", "b");
+  assert.ok("preview" in inspected && inspected.preview === "Skill B");
   const bundle = await githubBundle(repo.sources[1]!);
   assert.deepEqual(
     bundle.files.map((f) => f.path),
