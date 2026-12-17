@@ -335,7 +335,7 @@ const api = {
     skills: (id: string, c: import("../main/mcp-gateway/skills/types").SkillCommand) =>
       ipcRenderer.invoke("gateway:skills", id, c),
     searchSkills: (q: string) => ipcRenderer.invoke("gateway:searchSkills", q),
-    inspectSkillRepo: (repo: string) => ipcRenderer.invoke("gateway:inspectSkillRepo", repo),
+    inspectSkillRepo: (repo: string, skill?: string) => ipcRenderer.invoke("gateway:inspectSkillRepo", repo, skill),
     // ── projects ──────────────────────────────────────────────────────────
     listProjects: (): Promise<GatewayOpResult<ProjectView[]>> =>
       ipcRenderer.invoke("gateway:listProjects"),

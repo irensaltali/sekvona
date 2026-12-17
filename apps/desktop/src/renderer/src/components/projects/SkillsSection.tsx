@@ -8,7 +8,7 @@ import {
   type SkillAgent,
 } from "../../../../main/mcp-gateway/skills/types";
 import type { WorkspaceBindingView } from "../../types";
-import { Pill, Toggle } from "../atoms";
+import { Modal, Pill, Toggle } from "../atoms";
 import { Section } from "./ProjectDetail";
 import { Button } from "../atoms/Button";
 
@@ -29,6 +29,9 @@ export function SkillsSection({
     [choices, setChoices] = useState<GithubSource[]>([]);
   const [stars, setStars] = useState<number>(),
     [candidate, setCandidate] = useState<Candidate>();
+  const [preview, setPreview] = useState<string>();
+  const [inspecting, setInspecting] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const targets = bindings.flatMap((b) =>
     b.agents
       .filter((a) => Object.hasOwn(skillDirectories, a.agent))
@@ -71,7 +74,11 @@ export function SkillsSection({
     run(async () => {
       setChoices([]);
       setCandidate(item);
-      const info = await api.inspectSkillRepo(input);
+      setPreview(undefined);
+      setDetailsOpen(true);
+      setInspecting(true);
+      const info = await api.inspectSkillRepo(input, item?.name).finally(() => setInspecting(false));
+      setPreview(info.preview);
       if (!info.sources.length) throw Error("No skills found in this repository.");
       const matches = item
         ? info.sources.filter((s) => s.folder.split("/").pop() === item.name)
@@ -138,7 +145,7 @@ export function SkillsSection({
             Browse repository
           </Button>
         </div>
-        {error && (
+        {error && !detailsOpen && (
           <p role="alert" className="text-red-300">
             {error}
           </p>
@@ -179,30 +186,52 @@ export function SkillsSection({
               )}
             </div>
           ))}
-        {choices.map((s) => (
-          <div key={s.folder} className="flex items-center gap-2">
-            {s.repo} / {s.folder} · {stars} repository stars{" "}
-            <Button
-              size="sm"
-              onClick={() =>
-                run(async () => {
-                  setView(
-                    await api.skills(projectId, {
-                      op: "github",
-                      source: s,
-                      installs: candidate?.installs,
-                    }),
-                  );
-                  setChoices([]);
-                  setQuery("");
-                  setResults([]);
-                })
-              }
-            >
-              Add to project
-            </Button>
+        <Modal
+          open={detailsOpen}
+          title={candidate?.name ?? "Repository skills"}
+          subtitle={candidate?.repo ?? repo}
+          onClose={() => setDetailsOpen(false)}
+        >
+          <div className="space-y-3 p-5 text-xs">
+            {inspecting && <p role="status">Loading skills from GitHub…</p>}
+            {error && <p role="alert" className="text-red-300">{error}</p>}
+            {choices.map((source) => (
+              <div key={source.folder} className="flex items-center gap-2">
+                <span className="min-w-0 flex-1 break-all">{source.folder}/SKILL.md</span>
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  onClick={() =>
+                    run(async () => {
+                      setView(
+                        await api.skills(projectId, {
+                          op: "github",
+                          source,
+                          installs: candidate?.installs,
+                        }),
+                      );
+                      setDetailsOpen(false);
+                      setQuery("");
+                      setResults([]);
+                    })
+                  }
+                >
+                  Add to project
+                </Button>
+              </div>
+            ))}
+            {choices.length > 0 && (
+              <p className="text-slate-400">{stars?.toLocaleString()} repository stars</p>
+            )}
+            {candidate && choices.length > 0 && (
+              preview ? (
+                <pre className="whitespace-pre-wrap break-words text-slate-300">{preview}</pre>
+              ) : (
+                <p className="text-slate-400">Preview unavailable. Check the skill folder before adding.</p>
+              )
+            )}
           </div>
-        ))}
+        </Modal>
         {view.unmanaged
           .filter((t) => matches(t.name))
           .map((t) => (

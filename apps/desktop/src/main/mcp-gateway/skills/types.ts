@@ -63,5 +63,5 @@ export type SkillCommand =
 export interface SkillsApi {
   skills(project: string, command: SkillCommand): Promise<SkillsView>;
   searchSkills(query: string): Promise<Candidate[]>;
-  inspectSkillRepo(repo: string): Promise<{ stars: number; sources: GithubSource[] }>;
+  inspectSkillRepo(repo: string, skill?: string): Promise<{ stars: number; sources: GithubSource[]; preview?: string }>;
 }
