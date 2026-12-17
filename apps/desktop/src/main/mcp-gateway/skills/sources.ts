@@ -142,7 +142,7 @@ export async function repoInfo(repo: string) {
   ratings.set(repo, entry);
   return entry;
 }
-export async function inspectRepo(input: string) {
+export async function inspectRepo(input: string, skill?: string) {
   const location = input
     .trim()
     .replace(/^https:\/\/github\.com\//, "")
@@ -160,17 +160,26 @@ export async function inspectRepo(input: string) {
     .replace(/(^|\/)SKILL\.md$/, "");
 
   const files = await tree(repo, branch);
-  return {
-    stars: info.stars,
-    sources: files
-      .filter(
-        (f) =>
-          f.type === "blob" &&
-          path.posix.basename(f.path) === "SKILL.md" &&
-          (!selected || f.path.startsWith(selected + "/")),
-      )
-      .map((f) => ({ repo, branch, folder: path.posix.dirname(f.path) })),
-  };
+  const manifests = files.filter(
+    (f) =>
+      f.type === "blob" &&
+      path.posix.basename(f.path) === "SKILL.md" &&
+      (!selected || f.path.startsWith(selected + "/")),
+  );
+  const sources = manifests.map((f) => ({ repo, branch, folder: path.posix.dirname(f.path) }));
+  const infoWithSources = { stars: info.stars, sources };
+  if (!skill) return infoWithSources;
+
+  const matches = manifests.filter((f) => path.posix.basename(path.posix.dirname(f.path)) === skill);
+  const manifest = matches.length === 1 ? matches[0] : manifests.length === 1 ? manifests[0] : undefined;
+  if (!manifest || (manifest.size ?? Infinity) > 256 * 1024) return infoWithSources;
+  const url = rawFileUrl(repo, branch, manifest.path);
+  const preview = await response(url).then((r) => r.text()).catch(() => undefined);
+  return { ...infoWithSources, preview };
+}
+
+function rawFileUrl(repo: string, ref: string, file: string) {
+  return `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(ref)}/${file.split("/").map(encodeURIComponent).join("/")}`;
 }
 export async function githubBundle(source: GithubSource) {
   const ref = (await (
@@ -189,13 +198,7 @@ export async function githubBundle(source: GithubSource) {
     if (!["100644", "100755"].includes(f.mode)) throw Error("Unsupported repository file type.");
     const rel = f.path.slice(prefix.length);
     rel.split("/").forEach(safePart);
-    const url =
-      "https://raw.githubusercontent.com/" +
-      source.repo +
-      "/" +
-      revision +
-      "/" +
-      f.path.split("/").map(encodeURIComponent).join("/");
+    const url = rawFileUrl(source.repo, revision, f.path);
     files.push({
       path: rel,
       data: Buffer.from(await (await response(url)).arrayBuffer()).toString("base64"),
