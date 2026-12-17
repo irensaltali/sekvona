@@ -17,14 +17,14 @@
  * a fake fetch (and thus assert on outbound headers/URL) with no real network.
  */
 
-import { ErrorCode, ListToolsResultSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { ErrorCode, InitializeResultSchema, ListToolsResultSchema, McpError, type InitializeResult } from "@modelcontextprotocol/sdk/types.js";
 import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { EnvResolver } from "./env.js";
 import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
-import { isRequest, isResponse, type GatewayTransport, type JsonRpcMessage } from "./jsonrpc.js";
+import { isNotification, isRequest, isResponse, type GatewayTransport, type JsonRpcMessage } from "./jsonrpc.js";
 import { type HttpServerConfig } from "./projectConfig.js";
 
 /** Minimal fetch signature compatible with the SDK's FetchLike. */
@@ -69,8 +69,7 @@ export class HttpConnector {
   private count: number | undefined;
   private failure: string | undefined;
   private connectGeneration = 0;
-  private cachedProtocolVersion = "2024-11-05";
-  private upstreamInitialized = false;
+  private initialization?: InitializeResult;
 
   get connectionError(): string | undefined {
     return this.failure;
@@ -79,7 +78,6 @@ export class HttpConnector {
   get toolCount(): number | undefined {
     return this.phase === "connected" ? this.count : undefined;
   }
-  private readonly pendingInitialize = new Set<string>();
 
   constructor(options: HttpConnectorOptions) {
     this.config = options.config;
@@ -138,24 +136,19 @@ export class HttpConnector {
     this.phase = "connecting";
     this.count = undefined;
     this.failure = undefined;
-    this.pendingInitialize.clear();
-    this.upstreamInitialized = false;
+    this.initialization = undefined;
     let stage = "MCP initialization";
     try {
       const transport = this.factory(this.buildSpec());
       this.transport = transport;
-      transport.onmessage = (m) => {
-        if (isResponse(m) && m.id !== null) {
-          const key = `${typeof m.id}:${m.id}`;
-          if (this.pendingInitialize.delete(key) && "result" in m) {
-            const version = (m.result as { protocolVersion?: unknown } | null)?.protocolVersion;
-            if (typeof version === "string") {
-              transport.setProtocolVersion?.(version);
-              this.cachedProtocolVersion = version;
-            }
-          }
+      // The SDK chains the existing handler during connect. Capture the
+      // handshake here so the relay can answer each client on this session.
+      let initialization: InitializeResult | undefined;
+      transport.onmessage = (message) => {
+        if (!initialization && isResponse(message) && "result" in message) {
+          const parsed = InitializeResultSchema.safeParse(message.result);
+          if (parsed.success) initialization = parsed.data;
         }
-        this.onMessage?.(m);
       };
       transport.onclose = () => {
         // Guard against stale handlers from a superseded connect() call.
@@ -170,12 +163,11 @@ export class HttpConnector {
       // Validate the actual live session before exposing it to downstream agents.
       const client = new Client({ name: "Sekvona", version: "0.0.0" });
       const signal = AbortSignal.timeout(10_000);
-      const onmessage = transport.onmessage;
       const onclose = transport.onclose;
       const onerror = transport.onerror;
       try {
         await client.connect(transport as unknown as Transport, { timeout: 10_000, signal });
-        this.upstreamInitialized = true;
+        if (!initialization) throw new Error("Missing upstream initialize result");
         stage = "MCP tools/list";
         let count = 0;
         let cursor: string | undefined;
@@ -196,9 +188,10 @@ export class HttpConnector {
           }
         } while (cursor !== undefined);
         this.count = count;
+        this.initialization = initialization;
       } finally {
         // Hand the initialized transport back to the relay without closing it.
-        transport.onmessage = onmessage;
+        transport.onmessage = (message) => this.onMessage?.(message);
         transport.onclose = onclose;
         transport.onerror = onerror;
       }
@@ -224,21 +217,17 @@ export class HttpConnector {
     if (!this.transport || this.phase !== "connected") {
       throw new Error(`HTTP connector ${this.config.id} not connected (phase=${this.phase})`);
     }
-    // The upstream session was already initialized during connect() validation.
-    // Forwarding a downstream initialize would start a second handshake on the
-    // same session ID, breaking server-side session state.
-    if (isRequest(message) && message.method === "initialize" && this.upstreamInitialized) {
+    // The shared upstream already completed both handshake messages.
+    // Return the negotiated result using this relay's remapped request ID.
+    if (isRequest(message) && message.method === "initialize") {
+      if (!this.initialization) throw new Error("Missing upstream initialize result");
+      this.onMessage?.({ jsonrpc: "2.0", id: message.id, result: this.initialization });
       return;
     }
-    const initializeKey =
-      isRequest(message) && message.method === "initialize"
-        ? `${typeof message.id}:${message.id}`
-        : null;
-    if (initializeKey !== null) this.pendingInitialize.add(initializeKey);
+    if (isNotification(message) && message.method === "notifications/initialized") return;
     try {
       await this.transport.send(message);
     } catch (error) {
-      if (initializeKey !== null) this.pendingInitialize.delete(initializeKey);
       this.phase = isUnauthorizedError(error) ? "auth-required" : "failed";
       // Sanitize transport errors before propagating so raw upstream response
       // bodies (which may contain sensitive data) cannot reach downstream callers.
