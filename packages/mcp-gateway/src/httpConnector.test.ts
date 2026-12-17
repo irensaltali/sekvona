@@ -142,7 +142,9 @@ test("a failed upstream request is no longer reported as connected", async () =>
 
 test("the upstream transport uses the negotiated protocol version after initialize", async () => {
   const seen: Array<{ method: string; protocolVersion: string | null }> = [];
+  const replies: unknown[] = [];
   const connector = new HttpConnector({
+    onMessage: (message) => replies.push(message),
     config: httpServer({ url: "https://example.com/mcp", headers: {} }),
     resolver: new EnvResolver({ base: {}, allow: [] }),
     factory: createHttpTransportFactory(),
@@ -161,6 +163,7 @@ test("the upstream transport uses the negotiated protocol version after initiali
                 protocolVersion: "2025-06-18",
                 capabilities: { tools: {} },
                 serverInfo: { name: "test", version: "1" },
+                instructions: "Use the connected workspace.",
               }
             : { tools: [] },
       });
@@ -168,11 +171,30 @@ test("the upstream transport uses the negotiated protocol version after initiali
   });
   await connector.connect();
   assert.equal(connector.toolCount, 0);
+  replies.length = 0;
+  for (const id of ["session-a#0", "session-b#0"]) {
+    await connector.send({ jsonrpc: "2.0", id, method: "initialize" });
+    await connector.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    assert.deepEqual(replies.shift(), {
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: "2025-06-18",
+        capabilities: { tools: {} },
+        serverInfo: { name: "test", version: "1" },
+        instructions: "Use the connected workspace.",
+      },
+    });
+  }
+  await connector.send({ jsonrpc: "2.0", id: "session-a#1", method: "tools/list" });
+  assert.deepEqual(replies, [{ jsonrpc: "2.0", id: "session-a#1", result: { tools: [] } }]);
   assert.deepEqual(seen, [
     { method: "initialize", protocolVersion: null },
     { method: "notifications/initialized", protocolVersion: "2025-06-18" },
     { method: "tools/list", protocolVersion: "2025-06-18" },
+    { method: "tools/list", protocolVersion: "2025-06-18" },
   ]);
+  await connector.terminate();
 });
 
 test("OAuth credentials are never sent to an insecure remote endpoint", () => {
