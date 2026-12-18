@@ -42,6 +42,33 @@ async function parent(t: Target, create: boolean) {
   }
   return p;
 }
+// Personal entries are display-only. Never pass them to adoption or reconciliation.
+async function personalEntries(config: string) {
+  const entries: NonNullable<SkillsView["claudePersonal"]> = [];
+  async function scan(directory: string, kind: "skill" | "command", prefix = "") {
+    const children = await fs.readdir(directory, { withFileTypes: true }).catch(() => []);
+    for (const child of children) {
+      if (child.name.startsWith(".")) continue;
+      const location = path.join(directory, child.name);
+      if (kind === "command" && child.isDirectory()) {
+        await scan(location, kind, prefix + child.name + "/");
+        continue;
+      }
+      if (kind === "command" && !child.name.endsWith(".md")) continue;
+      const file = kind === "skill" ? path.join(location, "SKILL.md") : location;
+      if ((await fs.stat(file).catch(() => undefined))?.isFile())
+        entries.push({
+          kind,
+          path: file,
+          name: kind === "skill" ? child.name : prefix + child.name.slice(0, -3),
+        });
+    }
+  }
+  await scan(path.join(config, "skills"), "skill");
+  await scan(path.join(config, "commands"), "command");
+  return entries;
+}
+
 export class SkillManager {
   private queue: Promise<unknown> = Promise.resolve();
   private timer?: NodeJS.Timeout;
@@ -49,6 +76,7 @@ export class SkillManager {
     private root: string,
     private targets: (id: string) => Target[],
     private discovery = targets,
+    private claudeConfig?: string,
   ) {}
   private serial<T>(fn: () => Promise<T>) {
     const next = this.queue.then(fn);
@@ -260,6 +288,9 @@ export class SkillManager {
         const adopted =
           c.op === "import" && c.adopt ? discovery.find((t) => same(t, c.adopt!)) : undefined;
         if (c.op === "import" && c.adopt && !adopted) throw Error("Unknown skill target.");
+        const requested = c.targets ?? [];
+        if (requested.some((target) => !allowed.some((t) => same(t, target))))
+          throw Error("Unknown skill target.");
         const snapshot =
           c.op === "github"
             ? await githubBundle(c.source)
@@ -300,7 +331,11 @@ export class SkillManager {
           enabled: c.op !== "import" || !c.disable,
           automatic: false,
           checked: Date.now(),
-          targets: adopted ? [{ ...adopted, selected: true, installed: version }] : [],
+          targets: adopted
+            ? [{ ...adopted, selected: true, installed: version }]
+            : allowed
+                .filter((t) => requested.some((target) => same(t, target)))
+                .map((t) => ({ ...t, selected: true })),
         };
         if (c.op === "github") {
           s.github = c.source;
@@ -385,7 +420,11 @@ export class SkillManager {
           )
             unmanaged.push({ ...t, name: e.name });
       }
-      return { skills, unmanaged };
+      return {
+        skills,
+        unmanaged,
+        claudePersonal: this.claudeConfig ? await personalEntries(this.claudeConfig) : [],
+      };
     });
   }
 }
