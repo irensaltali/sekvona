@@ -37,6 +37,24 @@ export function SkillsSection({
       .filter((a) => Object.hasOwn(skillDirectories, a.agent))
       .map((a) => ({ directory: b.directory, agent: a.agent as SkillAgent })),
   );
+  const [excluded, setExcluded] = useState<string[]>([]);
+  const claude = targets.filter((t) => t.agent === "claude-code");
+  const selected = claude.filter((t) => !excluded.includes(t.directory));
+  const installOptions = claude.map(({ directory }) => (
+    <label key={directory} className="block break-all">
+      <input
+        type="checkbox"
+        disabled={busy}
+        checked={!excluded.includes(directory)}
+        onChange={(e) =>
+          setExcluded(
+            e.target.checked ? excluded.filter((d) => d !== directory) : [...excluded, directory],
+          )
+        }
+      />{" "}
+      Install new skills in Claude Code · {directory}/.claude/skills
+    </label>
+  ));
   useEffect(() => {
     let active = true;
     api
@@ -77,7 +95,9 @@ export function SkillsSection({
       setPreview(undefined);
       setDetailsOpen(true);
       setInspecting(true);
-      const info = await api.inspectSkillRepo(input, item?.name).finally(() => setInspecting(false));
+      const info = await api
+        .inspectSkillRepo(input, item?.name)
+        .finally(() => setInspecting(false));
       setPreview(info.preview);
       if (!info.sources.length) throw Error("No skills found in this repository.");
       const matches = item
@@ -90,9 +110,11 @@ export function SkillsSection({
   const input =
     "min-w-0 flex-1 rounded-md bg-black/25 px-2.5 py-1.5 text-xs ring-1 ring-inset ring-white/10";
   const matches = (text: string) => text.toLowerCase().includes(query.trim().toLowerCase());
+  const personal = view.claudePersonal ?? [];
+  const visiblePersonal = personal.filter((entry) => matches(entry.name));
   return (
     <Section
-      title={`Skills (${view.skills.length + view.unmanaged.length})`}
+      title={`Skills (${view.skills.length + view.unmanaged.length + personal.length})`}
       action={
         <Button size="sm" disabled={busy} onClick={() => execute({ op: "list" })}>
           Rescan folders
@@ -123,7 +145,10 @@ export function SkillsSection({
             onClick={() =>
               run(async () => {
                 const folder = await api.pickDirectory();
-                if (folder) setView(await api.skills(projectId, { op: "import", path: folder }));
+                if (folder)
+                  setView(
+                    await api.skills(projectId, { op: "import", path: folder, targets: selected }),
+                  );
               })
             }
           >
@@ -133,6 +158,7 @@ export function SkillsSection({
             Check for updates
           </Button>
         </div>
+        {!detailsOpen && installOptions}
         <div className="flex items-center gap-2">
           <input
             className={input}
@@ -194,7 +220,12 @@ export function SkillsSection({
         >
           <div className="space-y-3 p-5 text-xs">
             {inspecting && <p role="status">Loading skills from GitHub…</p>}
-            {error && <p role="alert" className="text-red-300">{error}</p>}
+            {error && (
+              <p role="alert" className="text-red-300">
+                {error}
+              </p>
+            )}
+            {installOptions}
             {choices.map((source) => (
               <div key={source.folder} className="flex items-center gap-2">
                 <span className="min-w-0 flex-1 break-all">{source.folder}/SKILL.md</span>
@@ -207,6 +238,7 @@ export function SkillsSection({
                         await api.skills(projectId, {
                           op: "github",
                           source,
+                          targets: selected,
                           installs: candidate?.installs,
                         }),
                       );
@@ -223,13 +255,15 @@ export function SkillsSection({
             {choices.length > 0 && (
               <p className="text-slate-400">{stars?.toLocaleString()} repository stars</p>
             )}
-            {candidate && choices.length > 0 && (
-              preview ? (
+            {candidate &&
+              choices.length > 0 &&
+              (preview ? (
                 <pre className="whitespace-pre-wrap break-words text-slate-300">{preview}</pre>
               ) : (
-                <p className="text-slate-400">Preview unavailable. Check the skill folder before adding.</p>
-              )
-            )}
+                <p className="text-slate-400">
+                  Preview unavailable. Check the skill folder before adding.
+                </p>
+              ))}
           </div>
         </Modal>
         {view.unmanaged
@@ -309,6 +343,13 @@ export function SkillsSection({
                 </Button>
               )}
               {s.checked && <small>Last checked {new Date(s.checked).toLocaleString()}</small>}
+              {s.enabled && !s.targets.some((p) => p.selected) && (
+                <p className="text-amber-300">
+                  {targets.length
+                    ? "Not installed. Select a destination below."
+                    : "Not installed. Add a project directory and select an agent."}
+                </p>
+              )}
               {s.error && <p role="alert">{s.error}</p>}
               {[
                 ...targets,
@@ -327,6 +368,7 @@ export function SkillsSection({
                           execute({ op: "target", id: s.id, target: t, selected: e.target.checked })
                         }
                       />{" "}
+                      {t.agent === "claude-code" && "Claude Code · "}
                       {t.directory}/{skillDirectories[t.agent]}/skills/{s.folder ?? s.name}
                     </label>{" "}
                     · {p?.error ?? (p?.installed ? "Installed" : "Off")}{" "}
@@ -346,6 +388,22 @@ export function SkillsSection({
               )}
             </div>
           ))}
+        {visiblePersonal.length > 0 && (
+          <div className={card}>
+            <h4 className="font-medium text-slate-200">
+              Claude Code · Personal ({visiblePersonal.length})
+            </h4>
+            <p>Available across projects · Read-only</p>
+            {visiblePersonal.map((entry) => (
+              <div key={entry.path} className="mt-2 break-all">
+                <span className="text-slate-200">
+                  {entry.name} · {entry.kind}
+                </span>
+                <div className="text-slate-400">{entry.path}</div>
+              </div>
+            ))}
+          </div>
+        )}
       </fieldset>
     </Section>
   );

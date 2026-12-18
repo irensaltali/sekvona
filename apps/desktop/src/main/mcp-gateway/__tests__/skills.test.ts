@@ -84,7 +84,8 @@ test("catalog metrics and multi-skill GitHub repositories use the selected subdi
   const revision = "a".repeat(40);
   t.mock.method(globalThis, "fetch", async (input: URL | string) => {
     const url = String(input);
-    if (url === "https://raw.githubusercontent.com/foo/bar/main/b/SKILL.md") return new Response("Skill B");
+    if (url === "https://raw.githubusercontent.com/foo/bar/main/b/SKILL.md")
+      return new Response("Skill B");
     if (url.includes("raw.githubusercontent")) return new Response("content");
     const body = url.includes("api/search")
       ? { skills: [{ source: "foo/bar", skillId: "b", installs: 12 }] }
@@ -154,4 +155,47 @@ test("discovers externally installed skills without MCP agent selection and can 
     await command({ op: "set", id: skill.id, enabled: true });
     assert.equal(await fs.readFile(path.join(folder, "SKILL.md"), "utf8"), content);
   }
+});
+
+test("Claude personal entries stay read-only and new skills install only in requested workspaces", async (t) => {
+  const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "claude-skills-")));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const config = path.join(tmp, "personal");
+  const source = path.join(tmp, "source");
+  const target = { agent: "claude-code" as const, directory: path.join(tmp, "work") };
+  const manifest = "---\nname: reviews\ndescription: Review code\n---\n";
+  for (const dir of [
+    source,
+    target.directory,
+    path.join(config, "skills"),
+    path.join(config, "commands"),
+  ])
+    await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(source, "SKILL.md"), manifest);
+  await fs.symlink(source, path.join(config, "skills", "reviews"), "dir");
+  await fs.writeFile(path.join(config, "commands", "deploy.md"), "deploy");
+  const manager = new SkillManager(path.join(tmp, "store"), () => [target], undefined, config);
+  const cmd = manager.command.bind(manager, "project");
+  const view = await cmd({ op: "list" });
+  assert.deepEqual(
+    view.claudePersonal?.map((e) => [e.kind, e.name]),
+    [
+      ["skill", "reviews"],
+      ["command", "deploy"],
+    ],
+  );
+  assert.deepEqual(view.unmanaged, []);
+  await assert.rejects(
+    cmd({ op: "import", path: source, targets: [{ ...target, directory: tmp }] }),
+    /Unknown skill target/,
+  );
+  const added = await cmd({ op: "import", path: source, targets: [target] });
+  const file = path.join(target.directory, ".claude", "skills", "reviews", "SKILL.md");
+  assert.equal(await fs.readFile(file, "utf8"), manifest);
+  await cmd({ op: "remove", id: added.skills[0]!.id });
+  await assert.rejects(fs.access(file));
+  assert.equal(
+    await fs.readFile(path.join(config, "skills", "reviews", "SKILL.md"), "utf8"),
+    manifest,
+  );
 });

@@ -28,6 +28,7 @@ import { skillDirectories, type SkillAgent } from "./skills/types.ts";
 import { promises as fs } from "node:fs";
 import { randomBytes } from "node:crypto";
 import * as path from "node:path";
+import { homedir } from "node:os";
 
 import {
   hashConfig,
@@ -317,6 +318,7 @@ export class GatewayService {
             .map((a) => ({ directory: b.directory, agent: a.agent as SkillAgent })),
         ),
       (id) => this.workspaces.listForProject(id).flatMap(b => (Object.keys(skillDirectories) as SkillAgent[]).map(agent => ({directory:b.directory,agent}))),
+      process.env.CLAUDE_CONFIG_DIR || path.join(homedir(), ".claude"),
     );
     this.vault = new GatewayVault(deps.vault, () => deps.onSecretsChanged?.());
     this.oauth = new OAuthManager(
