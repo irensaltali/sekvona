@@ -144,11 +144,11 @@ export async function unpackToStore(input: UnpackToStoreInput): Promise<Extensio
       }
     }
     if (reuse) {
-      // Chromium may remove this Web Store bookkeeping file after first load.
-      // Keep it in the archive and in the identity hash for keyless imports.
-      const ignoredFile = origin === "web-store" ? "_metadata/verified_contents.json" : undefined;
-      const existingHash = await contentHashId(finalDir, ignoredFile);
-      const incomingHash = await contentHashId(root, ignoredFile);
+      // Chromium removes verification metadata and writes indexed rulesets
+      // after loading an extension. Only the installed copy has runtime caches.
+      const webStore = origin === "web-store";
+      const existingHash = await contentHashId(finalDir, webStore ? "installed" : undefined);
+      const incomingHash = await contentHashId(root, webStore ? "download" : undefined);
       if (existingHash !== incomingHash) {
         throw new Error(
           `Extension id+version collision: existing store entry has different contents (id=${id}, version=${version}).`,
@@ -326,7 +326,7 @@ function hashToId(hash: Buffer): string {
  * shared store entry. Hashes each file's relative path + contents in sorted
  * order so the result is independent of filesystem walk order.
  */
-async function contentHashId(dir: string, ignoredFile?: string): Promise<string> {
+async function contentHashId(dir: string, webStoreCopy?: "installed" | "download"): Promise<string> {
   const files: string[] = [];
   const stack = ["."];
   while (stack.length) {
@@ -337,7 +337,11 @@ async function contentHashId(dir: string, ignoredFile?: string): Promise<string>
       if (e.isSymbolicLink()) continue; // never follow symlinks (DoS / escape)
       const childRel = rel === "." ? e.name : `${rel}/${e.name}`;
       if (e.isDirectory()) stack.push(childRel);
-      else if (e.isFile() && childRel !== ignoredFile) files.push(childRel);
+      else if (e.isFile()) {
+        if (webStoreCopy && childRel === "_metadata/verified_contents.json") continue;
+        if (webStoreCopy === "installed" && /^_metadata\/generated_indexed_rulesets\/_ruleset[0-9]+$/.test(childRel)) continue;
+        files.push(childRel);
+      }
     }
   }
   files.sort();
