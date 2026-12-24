@@ -3,26 +3,10 @@ import { join } from "node:path";
 import type { ProfileManager } from "@multizen/profile-manager";
 import type { ExtensionConfig, Profile } from "@multizen/types";
 import { unpackToStore } from "./crxPipeline.ts";
+import { ExtensionUpdater } from "./ExtensionUpdater.ts";
 import { gcEntry } from "./extensionStore.ts";
 import { downloadCrxById, parseExtensionId } from "./webstoreDownload.ts";
-
-/**
- * Compare two dotted numeric version strings (e.g. "1.50.0" vs "1.9.0").
- * Returns >0 if a is newer, <0 if older, 0 if equal. Non-numeric / missing
- * segments (incl. the "" legacy version) sort as 0, so a real version always
- * wins over a legacy blank. Numeric-per-segment, so "1.50" > "1.9" correctly.
- */
-function compareVersions(a: string, b: string): number {
-  const pa = a.split(".");
-  const pb = b.split(".");
-  const len = Math.max(pa.length, pb.length);
-  for (let i = 0; i < len; i++) {
-    const na = Number.parseInt(pa[i] ?? "0", 10) || 0;
-    const nb = Number.parseInt(pb[i] ?? "0", 10) || 0;
-    if (na !== nb) return na - nb;
-  }
-  return 0;
-}
+import { compareVersions } from "./extensionVersion.ts";
 
 interface ExtensionsServiceDeps {
   profileManager: ProfileManager;
@@ -30,6 +14,7 @@ interface ExtensionsServiceDeps {
   extensionStoreRoot: string;
   /** Live engine version (e.g. CloakBrowser "145.0.7632.109.2") for the CRX endpoint. */
   engineVersion: () => string;
+  autoUpdate: () => boolean;
 }
 
 /**
@@ -43,6 +28,7 @@ interface ExtensionsServiceDeps {
  * migrated opportunistically when re-installed.
  */
 export class ExtensionsService {
+  readonly updater: ExtensionUpdater;
   private readonly pm: ProfileManager;
   private readonly storeRoot: string;
   private readonly engineVersion: () => string;
@@ -55,6 +41,30 @@ export class ExtensionsService {
     this.pm = deps.profileManager;
     this.storeRoot = deps.extensionStoreRoot;
     this.engineVersion = deps.engineVersion;
+    this.updater = new ExtensionUpdater({
+      profiles: this.pm,
+      storeRoot: this.storeRoot,
+      enabled: deps.autoUpdate,
+      download: async (id, version) => {
+        const source = await downloadCrxById(id, this.engineVersion(), version);
+        if (!source) return null;
+        try {
+          return await unpackToStore({
+            source, storeRoot: this.storeRoot, origin: "web-store", expectedUpdateId: id,
+          });
+        } finally {
+          await rm(source, { force: true }).catch(() => {});
+        }
+      },
+    });
+  }
+
+  retained(): ExtensionConfig[] {
+    return [
+      ...this.pm.allExtensionRefs().map(r => r.ext),
+      ...this.stagedRefs.values(),
+      ...this.updater.retained(),
+    ];
   }
 
   list(profileId: string): ExtensionConfig[] {
@@ -159,8 +169,6 @@ export class ExtensionsService {
     return p;
   }
 
-  // (compareVersions lives at module scope, below.)
-
   /**
    * Append (or replace by id) the new extension on the profile, then reclaim the
    * prior install if it's no longer used. Re-installing a legacy per-profile
@@ -193,9 +201,7 @@ export class ExtensionsService {
     if (cfg.scope === "shared") {
       // Include staged refs so GC doesn't remove an entry the create sheet
       // still holds a reference to but hasn't persisted to a profile yet.
-      const profileRefs = this.pm.allExtensionRefs().map((r) => r.ext);
-      const staged = [...this.stagedRefs.values()];
-      await gcEntry(this.storeRoot, cfg.id, cfg.version, [...profileRefs, ...staged]);
+      await gcEntry(this.storeRoot, cfg.id, cfg.version, this.retained());
     } else if (cfg.dir) {
       // Validate dir before use: reject traversal segments and empty strings.
       const dir = cfg.dir;

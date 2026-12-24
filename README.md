@@ -250,6 +250,12 @@ yarn build          # full release build (mac/win/linux per OS)
 
 Requires Node 22+ and Yarn 4 (via Corepack).
 
+## Extension updates
+
+Sekvona checks installed Chrome Web Store extensions daily while the app is running. Each check sends the extension ID, version and Chromium version to Google's update service. Turn off **Extension updates** in Settings to disable checks and pending updates on this device.
+
+A verified download is shared across profiles. Each Chromium profile uses the update on its next launch, including background MCP launches. Open browsers keep their current version. Failed downloads or verification leave the installed version in place. Disabled extensions stay disabled. Extensions imported from local files or folders are managed manually.
+
 ## Fork releases and updates
 
 GitHub installs use this fork’s GitHub Releases feed. Developer ID signed macOS releases, Windows NSIS releases, and Linux AppImages can download and install updates through the app. Older ad-hoc macOS installs link to the matching DMG. Install the first Developer ID signed DMG once to enable in-app installation for later releases. Mac App Store and TestFlight installations update through Apple. Kopia is bundled in Mac releases; Windows/Linux Cloud Sync requires a compatible Kopia installation on PATH.

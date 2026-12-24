@@ -391,19 +391,6 @@ app.whenReady().then(async () => {
     profilesRoot: join(dataRoot, "profiles"),
   });
 
-  // Reclaim shared store entries no profile references any more (e.g. left by a
-  // crash mid-delete) plus stale staging dirs. Best-effort; never blocks startup.
-  void sweepOrphans(
-    extensionStoreRoot,
-    profileManager.allExtensionRefs().map((r) => r.ext),
-  )
-    .then((res) => {
-      if (res.removed > 0) {
-        process.stdout.write(`[sekvona] extension-store sweep reclaimed ${res.removed} orphan(s)\n`);
-      }
-    })
-    .catch(() => {});
-
   // Engine registry — owns one Chromium bootstrap per engine, replacing the
   // former single global bootstrap. It downloads each engine's binary on first
   // use and re-emits its download/verify status tagged with the engine.
@@ -457,6 +444,7 @@ app.whenReady().then(async () => {
   extensionsService = new ExtensionsService({
     profileManager,
     extensionStoreRoot,
+    autoUpdate: () => cachedSettings?.extensionAutoUpdate !== false,
     engineVersion: () => {
       // Extensions are Chromium-only, so the Web Store prodversion comes from
       // the CloakBrowser bootstrap.
@@ -464,6 +452,20 @@ app.whenReady().then(async () => {
       return s.kind === "ready" ? s.version : "145.0.0.0";
     },
   });
+
+  // Reclaim shared store entries no profile references any more (e.g. left by a
+  // crash mid-delete) plus stale staging dirs. Best-effort; never blocks startup.
+  void sweepOrphans(
+    extensionStoreRoot,
+    extensionsService.retained(),
+  )
+    .then((res) => {
+      if (res.removed > 0) {
+        process.stdout.write(`[sekvona] extension-store sweep reclaimed ${res.removed} orphan(s)\n`);
+      }
+    })
+    .catch(() => {})
+    .finally(() => extensionsService.updater.start());
 
   // Linux AppArmor sandbox manager. Owns detection + the one-time secure-setup
   // flow; the driver calls resolveForLaunch per launch. Prompting + persistence
@@ -504,6 +506,7 @@ app.whenReady().then(async () => {
     engineRegistry,
     getDefaultEngine: () => cachedSettings?.browserEngine ?? "cloakbrowser",
     extensionStoreRoot,
+    extensionUpdater: extensionsService.updater,
     resolveSandboxDecision: (ctx) => linuxSandbox.resolveForLaunch(ctx),
     onSandboxInactive: (binaryPath) => linuxSandbox.markBinaryInactive(binaryPath),
     // The companion's "Add to Sekvona" button routes here (profile-scoped).
@@ -987,7 +990,7 @@ app.whenReady().then(async () => {
     // still uses (delete() only removed the profile's own dataDir). Best-effort.
     void sweepOrphans(
       extensionStoreRoot,
-      profileManager.allExtensionRefs().map((r) => r.ext),
+      extensionsService.retained(),
     ).catch(() => {});
   });
   ipcMain.handle("profiles:launch", async (_e, id: string) => {
@@ -1011,6 +1014,7 @@ app.whenReady().then(async () => {
     // Let the updaters react to their auto-update toggles without a restart.
     updater?.onSettingsChanged();
     engineUpdater?.onSettingsChanged();
+    if (patch.extensionAutoUpdate) void extensionsService.updater.check();
     // Share the change with the operator's other devices. Best-effort: a bucket
     // problem must never block a preference change.
     void settingsSync?.push().catch(() => undefined);
@@ -1399,6 +1403,7 @@ app.on("before-quit", async (e) => {
   if (quitState === "cleaning") return;
   quitState = "cleaning";
   try {
+    extensionsService?.updater.stop();
     if (credentialSyncTimer) clearInterval(credentialSyncTimer);
     await syncController?.prepareToQuit().catch((e: unknown) => {
       process.stderr.write(`[sekvona] prepareToQuit failed: ${String(e)}\n`);
