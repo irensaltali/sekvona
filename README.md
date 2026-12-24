@@ -74,7 +74,7 @@ Download the Windows x64 installer from [this fork’s releases](https://github.
                                    spoofed at C++ level)
 ```
 
-Each profile is a real Chromium window with persistent state on disk. The MCP server speaks the standard Anthropic Model Context Protocol over Streamable HTTP (plus legacy SSE) so it works with any client. Browser-drive tools call into Chrome DevTools Protocol under the hood.
+Each profile keeps its state on disk. Desktop launches open a window. MCP launches run headless on both engines. To switch modes, close the profile first. MCP cannot control or close a visible desktop session. The MCP server speaks the standard Anthropic Model Context Protocol over Streamable HTTP (plus legacy SSE) so it works with any client. Browser-drive tools call into Chrome DevTools Protocol under the hood.
 
 ## Features
 

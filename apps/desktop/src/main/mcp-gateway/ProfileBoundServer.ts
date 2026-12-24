@@ -162,7 +162,7 @@ export async function createProfileBoundServer(
         instructions:
           "This endpoint drives ONE browser profile bound to this project. Page tools " +
           "(navigate/click/type/extract/screenshot/…) take no profile_id — it is fixed. " +
-          "Use launch_profile to open the browser and close_profile to close it; both are " +
+          "Use launch_profile to start a background browser and close_profile to close it; both are " +
           "idempotent. Profile library tools (list/create/update/delete) are not available here.",
       },
     );
