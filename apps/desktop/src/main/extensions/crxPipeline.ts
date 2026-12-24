@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createVerify, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -26,6 +26,8 @@ interface CrxUnwrapResult {
 export interface UnpackToStoreInput {
   /** Absolute path to a .crx file, .zip file, or an unpacked extension folder. */
   source: string;
+  /** Background installs require a signed CRX3 from this developer. */
+  expectedUpdateId?: string;
   /** Root of the shared store, e.g. `<userData>/data/extension-store`. */
   storeRoot: string;
   /** How the extension was obtained (for the stored ExtensionConfig). */
@@ -64,6 +66,7 @@ export async function unpackToStore(input: UnpackToStoreInput): Promise<Extensio
     let publicKey: Buffer | undefined;
     const info = await stat(source);
     if (info.isDirectory()) {
+      if (input.expectedUpdateId) throw new Error("Expected a signed CRX3 update");
       await cp(source, staging, { recursive: true });
     } else {
       // Cap compressed size before extraction to prevent decompression bombs.
@@ -72,7 +75,7 @@ export async function unpackToStore(input: UnpackToStoreInput): Promise<Extensio
           `Extension archive is too large (${Math.round(info.size / 1024 / 1024)} MB > ${Math.round(MAX_COMPRESSED_BYTES / 1024 / 1024)} MB limit).`,
         );
       }
-      const unwrapped = await crxToZip(source, staging);
+      const unwrapped = await crxToZip(source, staging, input.expectedUpdateId);
       publicKey = unwrapped.publicKey;
       await extract(unwrapped.zipPath, { dir: staging });
       if (unwrapped.zipPath !== source) await rm(unwrapped.zipPath, { force: true });
@@ -123,6 +126,9 @@ export async function unpackToStore(input: UnpackToStoreInput): Promise<Extensio
       // content-hash ID. Install still succeeds; just no store-ID benefit.
       id = await contentHashId(root);
     }
+    if (input.expectedUpdateId && input.expectedUpdateId !== id) {
+      throw new Error("Extension manifest identity mismatch");
+    }
     const version = manifest.version ?? "";
     // Validate version before using it as a directory path component; a crafted
     // version string with traversal segments could escape the store directory.
@@ -144,11 +150,11 @@ export async function unpackToStore(input: UnpackToStoreInput): Promise<Extensio
       }
     }
     if (reuse) {
-      // Chromium may remove this Web Store bookkeeping file after first load.
-      // Keep it in the archive and in the identity hash for keyless imports.
-      const ignoredFile = origin === "web-store" ? "_metadata/verified_contents.json" : undefined;
-      const existingHash = await contentHashId(finalDir, ignoredFile);
-      const incomingHash = await contentHashId(root, ignoredFile);
+      // Chromium removes verification metadata and writes indexed rulesets
+      // after loading an extension. Only the installed copy has runtime caches.
+      const webStore = origin === "web-store";
+      const existingHash = await contentHashId(finalDir, webStore ? "installed" : undefined);
+      const incomingHash = await contentHashId(root, webStore ? "download" : undefined);
       if (existingHash !== incomingHash) {
         throw new Error(
           `Extension id+version collision: existing store entry has different contents (id=${id}, version=${version}).`,
@@ -173,8 +179,9 @@ export async function unpackToStore(input: UnpackToStoreInput): Promise<Extensio
 }
 
 /** Strip the CRX2/CRX3 header off a .crx, writing the inner zip to `outDir`. */
-async function crxToZip(crxPath: string, outDir: string): Promise<CrxUnwrapResult> {
+async function crxToZip(crxPath: string, outDir: string, expectedId?: string): Promise<CrxUnwrapResult> {
   const buf = await readFile(crxPath);
+  if (expectedId) verifyUpdate(buf, expectedId);
   if (buf.length < 16 || buf.toString("latin1", 0, 4) !== "Cr24") {
     // Not a CRX — maybe a plain zip mislabeled. Use as-is.
     return { zipPath: crxPath };
@@ -239,6 +246,33 @@ function extractCrx3PublicKey(header: Buffer): Buffer | undefined {
     return undefined;
   }
   return undefined;
+}
+
+// Chromium CRX3 signs the context, little-endian signed header length,
+// signed header and the complete ZIP. Only accept a proof for the requested ID.
+function verifyUpdate(buf: Buffer, id: string): void {
+  if (buf.length < 16 || buf.toString("ascii", 0, 4) !== "Cr24" || buf.readUInt32LE(4) !== 3) {
+    throw new Error("Expected a signed CRX3 update");
+  }
+  const offset = 12 + buf.readUInt32LE(8);
+  if (offset >= buf.length || offset > 1024 * 1024) throw new Error("Invalid CRX3 header");
+  const header = buf.subarray(12, offset);
+  const signed = firstField(header, 10000);
+  const key = extractCrx3PublicKey(header);
+  if (!signed || !key || computeExtensionId({ key: key.toString("base64") }) !== id) {
+    throw new Error("Extension signer mismatch");
+  }
+  const size = Buffer.alloc(4);
+  size.writeUInt32LE(signed.length);
+  for (const proof of [...collectFields(header, 2), ...collectFields(header, 3)]) {
+    if (!firstField(proof, 1)?.equals(key)) continue;
+    const signature = firstField(proof, 2);
+    if (!signature) continue;
+    const verifier = createVerify("sha256");
+    verifier.update("CRX3 SignedData\0").update(size).update(signed).update(buf.subarray(offset));
+    if (verifier.verify({ key, format: "der", type: "spki" }, signature)) return;
+  }
+  throw new Error("Invalid extension update signature");
 }
 
 /** All length-delimited (wire type 2) sub-messages for `field` in `msg`. */
@@ -326,7 +360,7 @@ function hashToId(hash: Buffer): string {
  * shared store entry. Hashes each file's relative path + contents in sorted
  * order so the result is independent of filesystem walk order.
  */
-async function contentHashId(dir: string, ignoredFile?: string): Promise<string> {
+export async function contentHashId(dir: string, webStoreCopy?: "installed" | "download"): Promise<string> {
   const files: string[] = [];
   const stack = ["."];
   while (stack.length) {
@@ -337,7 +371,11 @@ async function contentHashId(dir: string, ignoredFile?: string): Promise<string>
       if (e.isSymbolicLink()) continue; // never follow symlinks (DoS / escape)
       const childRel = rel === "." ? e.name : `${rel}/${e.name}`;
       if (e.isDirectory()) stack.push(childRel);
-      else if (e.isFile() && childRel !== ignoredFile) files.push(childRel);
+      else if (e.isFile()) {
+        if (webStoreCopy && childRel === "_metadata/verified_contents.json") continue;
+        if (webStoreCopy === "installed" && /^_metadata\/generated_indexed_rulesets\/_ruleset[0-9]+$/.test(childRel)) continue;
+        files.push(childRel);
+      }
     }
   }
   files.sort();
