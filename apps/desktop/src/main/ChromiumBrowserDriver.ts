@@ -180,7 +180,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     return super.emit(event, ...args);
   }
 
-  async launch(profileId: ProfileId): Promise<LaunchedProfile> {
+  async launch(profileId: ProfileId, headless = false): Promise<LaunchedProfile> {
     const existing = this.running.get(profileId);
     if (existing) {
       return {
@@ -197,7 +197,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     const inFlight = this.launching.get(profileId);
     if (inFlight) return inFlight;
 
-    const promise = this._doLaunch(profileId);
+    const promise = this._doLaunch(profileId, headless);
     this.launching.set(profileId, promise);
     try {
       return await promise;
@@ -206,7 +206,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     }
   }
 
-  private async _doLaunch(profileId: ProfileId): Promise<LaunchedProfile> {
+  private async _doLaunch(profileId: ProfileId, headless: boolean): Promise<LaunchedProfile> {
     const profile = this.profileManager.get(profileId);
     if (!profile) throw new Error(`Profile ${profileId} not found`);
 
@@ -361,6 +361,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     const args = [
       `--user-data-dir=${browserDataDir}`,
       `--remote-debugging-port=${port}`,
+      ...(headless ? ["--headless=new"] : []),
       "--no-first-run",
       "--no-default-browser-check",
       // Force-restore the previous session's tabs at startup. This flag is what
@@ -468,7 +469,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     // user-data-dir we already use. Extensions live under the profile dir
     // (shared across engines), so we pass absolute paths.
     const extensionDirs: string[] = [];
-    const companion = companionDir();
+    const companion = headless ? undefined : companionDir();
     if (companion) extensionDirs.push(companion);
     for (const ext of profile.extensions ?? []) {
       if (!ext.enabled) continue;
@@ -556,6 +557,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     ): Promise<{ child: ChildProcess; session: CdpSession }> => {
       const spawnArgs = useNoSandbox ? ["--no-sandbox", ...args] : args;
       const child = spawn(chromiumPath, spawnArgs, {
+        windowsHide: headless,
         detached: false,
         stdio: ["ignore", "ignore", "pipe"],
         env: cleanEnv,
@@ -749,7 +751,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     // to Web Store pages only (the host polls a DOM attribute there, never on
     // the user's normal browsing). The CDP session is profile-scoped, so any
     // signal belongs to this profileId — no cross-profile ambiguity.
-    if (this.onCompanionInstall) {
+    if (!headless && this.onCompanionInstall) {
       void session.watchUrlForBinding({
         origin: "https://chromewebstore.google.com",
         onPayload: async (payload, respond) => {

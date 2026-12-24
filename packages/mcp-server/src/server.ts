@@ -214,7 +214,8 @@ function rawCdpEnabled(): boolean {
  * MCP server can be exercised without a browser.
  */
 export interface BrowserDriver {
-  launch(profileId: ProfileId): Promise<LaunchedProfile>;
+  isHeadless?(profileId: ProfileId): boolean;
+  launch(profileId: ProfileId, headless?: boolean): Promise<LaunchedProfile>;
   close(profileId: ProfileId): Promise<void>;
   isRunning(profileId: ProfileId): boolean;
   navigate(profileId: ProfileId, url: string): Promise<{ url: string }>;
@@ -396,8 +397,7 @@ const UpdateProfileSchema = ProfileIdSchema.extend({
 /**
  * Server-level guidance surfaced to any connecting agent via the MCP
  * `initialize` result. Complements the per-tool descriptions with the workflow
- * and the non-obvious constraints (persistent profiles, visible windows,
- * headful only) that an agent can't infer from tool signatures alone.
+ * and the non-obvious constraints (persistent profiles, background sessions) that an agent can't infer from tool signatures alone.
  */
 const MULTIZEN_MCP_INSTRUCTIONS = [
   "Sekvona drives real, persistent Chromium profiles — each has its own cookies, login state, fingerprint, and proxy, kept on disk between sessions.",
@@ -410,8 +410,8 @@ const MULTIZEN_MCP_INSTRUCTIONS = [
   "5. In any situation, if you can complete the authorized task independently using the tools and access available to you, continue. Do not stop and ask a human to perform work you can complete yourself. Ask for help only when a concrete missing prerequisite actually prevents progress.",
   "",
   "Constraints:",
-  "- Profiles always open as visible desktop windows. There is no headless mode; do not expect one.",
-  "- On a CAPTCHA, 2FA prompt, or other human-verification wall, do not attempt to solve or bypass it yourself — pause and let the user handle it, then continue. The session carries over.",
+  "- MCP launches headless sessions. Desktop windows cannot be driven or closed by MCP.",
+  "- On a CAPTCHA, 2FA prompt, or other human-verification wall, do not attempt to solve or bypass it yourself — pause and let the user handle it. Close the background session before opening the profile manually.",
   "- Do not create or launch profiles in bulk to farm accounts; this tool supports autonomous execution of authorized workflows.",
 ].join("\n");
 
@@ -600,6 +600,7 @@ async function dispatch(
       // Close first so Chromium releases the data dir before we remove it
       // (on Windows a live handle would otherwise block the rmSync).
       if (browserDriver.isRunning(profile_id)) {
+        assertBackgroundSession(browserDriver, profile_id);
         await browserDriver.close(profile_id);
       }
       profileManager.delete(profile_id);
@@ -613,14 +614,15 @@ async function dispatch(
       const { profile_id } = ProfileIdSchema.parse(args);
       return withProfileLock(profile_id, async () => {
       assertProfileExists(profileManager, profile_id);
+      assertBackgroundSession(browserDriver, profile_id);
       let launched: LaunchedProfile;
       if (deps.profileLifecycle?.launch) {
-        launched = await deps.profileLifecycle.launch(profile_id);
+        launched = await deps.profileLifecycle.launch(profile_id, true);
       } else {
         await deps.profileLifecycle?.beforeLaunch?.(profile_id);
         // ChromiumBrowserDriver.launch() handles markOpened internally so
         // every entry-point (UI, MCP, palette) gets the same timestamp.
-        launched = await browserDriver.launch(profile_id);
+        launched = await browserDriver.launch(profile_id, true);
       }
       // Strip cdpEndpoint when raw CDP is disabled — callers with network
       // access to the listener must not be able to use it outside MCP gates.
@@ -633,6 +635,7 @@ async function dispatch(
     }
     case "close_profile": {
       const { profile_id } = ProfileIdSchema.parse(args);
+      assertBackgroundSession(browserDriver, profile_id);
       await browserDriver.close(profile_id);
       return { closed: profile_id };
     }
@@ -674,6 +677,7 @@ async function dispatch(
       const expression = `!!document.querySelector(${JSON.stringify(selector)})`;
       const found = await pollUntil(
         async () => {
+          assertProfileRunning(browserDriver, profile_id);
           const res = (await browserDriver.evaluateJs(profile_id, expression, sessionId)) as {
             result?: { value?: unknown };
           };
@@ -708,6 +712,7 @@ async function dispatch(
       // purely through Runtime.evaluate (no domain enable).
       const loaded = await pollUntil(
         async () => {
+          assertProfileRunning(browserDriver, profile_id);
           const res = (await browserDriver.evaluateJs(
             profile_id,
             "document.readyState",
@@ -867,7 +872,7 @@ const TOOL_DEFINITIONS = [
   {
     name: "launch_profile",
     description:
-      "Launch a profile in patched Chromium. Returns CDP endpoint. Idempotent: returns existing endpoint if already running.",
+      "Launch or reuse a background browser without opening a desktop window.",
     inputSchema: {
       type: "object",
       required: ["profile_id"],
@@ -1021,7 +1026,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "activate_tab",
-    description: "Bring a tab to the foreground via Target.activateTarget.",
+    description: "Select a tab inside the background browser.",
     inputSchema: {
       type: "object",
       required: ["profile_id", "target_id"],
@@ -1217,7 +1222,14 @@ function assertProfileExists(pm: ProfileManager, id: string): void {
   if (!p) throw new Error(`Profile ${id} not found`);
 }
 
+function assertBackgroundSession(driver: BrowserDriver, id: string): void {
+  if (driver.isRunning(id) && driver.isHeadless?.(id) === false) {
+    throw new Error("Profile is open on the desktop. Close it manually before starting MCP.");
+  }
+}
+
 function assertProfileRunning(driver: BrowserDriver, id: string): void {
+  assertBackgroundSession(driver, id);
   if (!driver.isRunning(id)) {
     throw new Error(`Profile ${id} is not running. Call launch_profile first.`);
   }

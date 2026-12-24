@@ -47,6 +47,7 @@ export class EngineRouter extends EventEmitter implements BrowserDriver {
   private firefoxDriverInit: Promise<BrowserDriver> | null = null;
   /** profileId → the driver it launched on (bound at launch, cleared on close). */
   private readonly bindings = new Map<ProfileId, BrowserDriver>();
+  private readonly background = new Set<ProfileId>();
   /** Per-profile in-flight launch promises — deduplicates concurrent launch() calls. */
   private readonly launching = new Map<ProfileId, Promise<LaunchedProfile>>();
   /** Profiles with a close() in progress — blocks concurrent relaunches. */
@@ -75,7 +76,10 @@ export class EngineRouter extends EventEmitter implements BrowserDriver {
   }
 
   private onSubEvent(change: RunningStateChange): void {
-    if (change.kind === "closed") this.bindings.delete(change.profileId);
+    if (change.kind === "closed") {
+      this.bindings.delete(change.profileId);
+      this.background.delete(change.profileId);
+    }
     this.emit("running-changed", change);
   }
 
@@ -121,7 +125,11 @@ export class EngineRouter extends EventEmitter implements BrowserDriver {
     return driver;
   }
 
-  async launch(profileId: ProfileId): Promise<LaunchedProfile> {
+  isHeadless(profileId: ProfileId): boolean {
+    return this.background.has(profileId);
+  }
+
+  async launch(profileId: ProfileId, headless = false): Promise<LaunchedProfile> {
     if (this.shuttingDown) throw new Error("EngineRouter is shutting down");
 
     // If a close is in progress for this profile, let it finish first to avoid
@@ -131,12 +139,18 @@ export class EngineRouter extends EventEmitter implements BrowserDriver {
     }
 
     const bound = this.bindings.get(profileId);
-    if (bound) return bound.launch(profileId); // idempotent — already running
+    const inFlight = this.launching.get(profileId);
+    if ((bound || inFlight) && this.isHeadless(profileId) !== headless) {
+      throw new Error(headless
+        ? "Profile is open on the desktop. Close it manually before starting MCP."
+        : "Profile is running in the background. Stop it before opening a window.");
+    }
+    if (bound) return bound.launch(profileId, headless); // idempotent — already running
 
     // Deduplicate concurrent launch() calls for the same profile: return the
     // in-flight promise rather than starting a second launch.
-    const inFlight = this.launching.get(profileId);
     if (inFlight) return inFlight;
+    if (headless) this.background.add(profileId);
 
     const promise = (async () => {
       const engine = this.engineFor(profileId);
@@ -145,7 +159,7 @@ export class EngineRouter extends EventEmitter implements BrowserDriver {
       await this.engineRegistry.get(engine).ensure();
 
       const driver = await this.driverForEngine(engine);
-      const result = await driver.launch(profileId);
+      const result = await driver.launch(profileId, headless);
       this.bindings.set(profileId, driver);
       return result;
     })();
@@ -155,6 +169,7 @@ export class EngineRouter extends EventEmitter implements BrowserDriver {
       return await promise;
     } finally {
       this.launching.delete(profileId);
+      if (!this.bindings.has(profileId)) this.background.delete(profileId);
     }
   }
 
@@ -167,6 +182,7 @@ export class EngineRouter extends EventEmitter implements BrowserDriver {
       // Only remove the binding after confirmed close to avoid orphaning a live
       // profile when the driver clears its state asynchronously on the close event.
       this.bindings.delete(profileId);
+      this.background.delete(profileId);
     } finally {
       this.closing.delete(profileId);
     }
@@ -251,6 +267,7 @@ export class EngineRouter extends EventEmitter implements BrowserDriver {
     await this.chromiumDriver.closeAll().catch((e) => errors.push(e));
     if (this.firefoxDriver) await this.firefoxDriver.closeAll().catch((e) => errors.push(e));
     this.bindings.clear();
+    this.background.clear();
     if (errors.length > 0) throw errors[0];
   }
 }

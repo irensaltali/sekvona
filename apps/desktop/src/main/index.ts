@@ -662,8 +662,8 @@ app.whenReady().then(async () => {
     }
   };
 
-  function launchProfile(id: string) {
-    const start = () => browserDriver.launch(id);
+  function launchProfile(id: string, headless = false) {
+    const start = () => browserDriver.launch(id, headless);
     return syncController ? syncController.launch(id, start) : start();
   }
 
