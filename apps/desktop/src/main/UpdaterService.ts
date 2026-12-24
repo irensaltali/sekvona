@@ -1,3 +1,4 @@
+import { AppUpdateSchedule } from "./AppUpdateSchedule.ts";
 import { BRAND } from "./brand";
 import { app } from "electron";
 import { EventEmitter } from "node:events";
@@ -13,8 +14,6 @@ import type { UpdateStatus } from "@multizen/types";
 // reliably provide).
 const { autoUpdater } = electronUpdater;
 
-const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4h
-const POST_LAUNCH_DELAY_MS = 8_000; // let first-run + window settle first
 const RELEASES = "https://github.com/irensaltali/sekvona/releases";
 
 interface UpdaterEvents {
@@ -36,10 +35,18 @@ interface UpdaterServiceOptions {
 export class UpdaterService extends EventEmitter {
   private status: UpdateStatus = { kind: "idle" };
   private lastCheckedAt = 0;
-  private checking = false;
   private lastManual = false;
   private pendingVersion: string | null = null;
-  private interval: NodeJS.Timeout | null = null;
+  private readonly schedule = new AppUpdateSchedule(
+    async (manual) => {
+      this.lastManual = manual;
+      const result = await autoUpdater.checkForUpdates();
+      this.lastCheckedAt = Date.now();
+      // The feed check can resolve before the automatic download fails.
+      await result?.downloadPromise;
+    },
+    (error) => this.handleError(error),
+  );
   private started = false;
   private readonly getSettings: () => AppSettings;
   private readonly isMac = process.platform === "darwin";
@@ -99,13 +106,16 @@ export class UpdaterService extends EventEmitter {
 
     this.wireEvents();
 
-    setTimeout(() => void this.maybeAutoCheck(), POST_LAUNCH_DELAY_MS);
-    this.interval = setInterval(() => void this.maybeAutoCheck(), CHECK_INTERVAL_MS);
+    this.schedule.setEnabled(this.getSettings().autoUpdate, true);
   }
 
   /** Manual check from the UI — bypasses the time gate but not the in-flight guard. */
   async checkForUpdates(opts: { manual: boolean }): Promise<UpdateStatus> {
-    await this.runCheck(opts.manual);
+    if (!app.isPackaged || process.mas) {
+      this.set(opts.manual ? { kind: "up-to-date", version: app.getVersion() } : { kind: "idle" });
+      return this.status;
+    }
+    await this.schedule.run(opts.manual);
     return this.status;
   }
 
@@ -130,7 +140,11 @@ export class UpdaterService extends EventEmitter {
   /** Re-evaluate after settings change (e.g. autoUpdate toggled on). */
   onSettingsChanged(): void {
     if (!app.isPackaged || process.mas) return;
-    if (this.getSettings().autoUpdate) void this.maybeAutoCheck();
+    this.schedule.setEnabled(this.getSettings().autoUpdate);
+  }
+
+  stop(): void {
+    this.schedule.setEnabled(false);
   }
 
   // ─── internals ──────────────────────────────────────────────────────
@@ -140,35 +154,6 @@ export class UpdaterService extends EventEmitter {
     const detail = "version" in next ? ` ${next.version}` : "";
     process.stderr.write(`[updater] ${next.kind}${detail}\n`);
     this.emit("status", next);
-  }
-
-  private async maybeAutoCheck(): Promise<void> {
-    if (!this.getSettings().autoUpdate) return;
-    await this.runCheck(false);
-  }
-
-  private async runCheck(manual: boolean): Promise<void> {
-    if (!app.isPackaged || process.mas) {
-      // There is no GitHub update feed for development or Store builds.
-      this.set(manual ? { kind: "up-to-date", version: app.getVersion() } : { kind: "idle" });
-      return;
-    }
-    if (this.checking) return;
-    // Time gate (DIY — electron-updater has none) to avoid double-download.
-    if (!manual && Date.now() - this.lastCheckedAt < CHECK_INTERVAL_MS) return;
-
-    this.checking = true;
-    this.lastManual = manual;
-    try {
-      await autoUpdater.checkForUpdates();
-      // Stamp only on success so a transient failure (offline, 5xx) doesn't
-      // arm the 4h gate and block the next auto-retry.
-      this.lastCheckedAt = Date.now();
-    } catch (e) {
-      this.handleError(e as Error);
-    } finally {
-      this.checking = false;
-    }
   }
 
   /** True while we hold a terminal, user-actionable state we must not downgrade. */

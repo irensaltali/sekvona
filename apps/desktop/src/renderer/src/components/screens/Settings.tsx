@@ -432,7 +432,7 @@ export function Settings({ onImport }: Props): JSX.Element {
                   onChange={(e) => void patch({ autoUpdate: e.target.checked })}
                   className="w-3.5 h-3.5 rounded accent-purple-500"
                 />
-                Automatically check for updates
+                Automatically check for app updates every 30 minutes
               </label>
             </>
           )}
