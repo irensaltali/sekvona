@@ -38,6 +38,8 @@ export interface AppSettings {
    * interrupted. Manual "Check for updates" works regardless of this flag.
    */
   engineAutoUpdate: boolean;
+  /** Device-local preference for daily Chrome Web Store checks. */
+  extensionAutoUpdate?: boolean;
   /** Device-local Linux sandbox setup decision. */
   linuxSandboxState: LinuxSandboxState;
   /**
@@ -229,6 +231,7 @@ const DEFAULTS: AppSettings = {
   browserEngine: "cloakbrowser",
   autoUpdate: true,
   engineAutoUpdate: true,
+  extensionAutoUpdate: true,
   // Sync is dormant by default; identity is minted on first load.
   sync: normalizeSync(undefined),
   linuxSandboxState: "unset",
@@ -277,6 +280,7 @@ export class SettingsStore {
     if (typeof merged.autoUpdate !== "boolean") {
       merged.autoUpdate = DEFAULTS.autoUpdate;
     }
+    if (typeof merged.extensionAutoUpdate !== "boolean") merged.extensionAutoUpdate = true;
     if (typeof merged.engineAutoUpdate !== "boolean") {
       merged.engineAutoUpdate = DEFAULTS.engineAutoUpdate;
     }

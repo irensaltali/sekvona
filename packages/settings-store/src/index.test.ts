@@ -213,6 +213,7 @@ test("SettingsStore.load DROPS a legacy usageReporting key and keeps all other s
   assert.equal(s.browserEngine, "cloakbrowser");
   assert.equal(s.autoUpdate, true);
   assert.equal(s.engineAutoUpdate, true);
+  assert.equal(s.extensionAutoUpdate, true);
   // Sync fields preserved.
   assert.equal(s.sync.deviceId, "device_legacy");
   assert.equal(s.sync.enabled, true);
@@ -245,4 +246,12 @@ test("SettingsStore.update never writes back a legacy usageReporting key", async
   const persisted = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
   assert.equal(persisted.usageReporting, undefined, "usageReporting not persisted via update");
   assert.equal((persisted.sync as { s3Bucket?: string }).s3Bucket, "b", "sync field preserved");
+});
+
+test("extension updates can be disabled independently across restarts", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "extension-settings-")), "settings.json");
+  await new SettingsStore(file).update({ extensionAutoUpdate: false });
+  const settings = await new SettingsStore(file).load();
+  assert.equal(settings.extensionAutoUpdate, false);
+  assert.equal(settings.engineAutoUpdate, true);
 });

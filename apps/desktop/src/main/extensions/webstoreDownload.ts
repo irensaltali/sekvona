@@ -36,14 +36,19 @@ export function parseExtensionId(urlOrId: string): string {
  * install). It's a grey area in Google's ToS; the file-upload path is the
  * always-available alternative.
  */
-export async function downloadCrxById(id: string, prodversion: string): Promise<string> {
+export function downloadCrxById(id: string, prodversion: string): Promise<string>;
+export function downloadCrxById(id: string, prodversion: string, version: string): Promise<string | null>;
+export async function downloadCrxById(id: string, prodversion: string, version?: string): Promise<string | null> {
+  const current = version ? `&v=${version}` : "";
   const url =
     `https://clients2.google.com/service/update2/crx?response=redirect` +
     `&acceptformat=crx2,crx3&prodversion=${encodeURIComponent(prodversion)}` +
-    `&x=${encodeURIComponent(`id=${id}&installsource=ondemand&uc`)}`;
+    `&x=${encodeURIComponent(`id=${id}${current}&installsource=ondemand&uc`)}`;
 
   const outPath = tempCrxPath();
 
+  let unchanged = false;
+  let timer: NodeJS.Timeout | undefined;
   await new Promise<void>((resolve, reject) => {
     let out: ReturnType<typeof createWriteStream> | null = null;
     const fail = (err: Error): void => {
@@ -55,6 +60,10 @@ export async function downloadCrxById(id: string, prodversion: string): Promise<
     };
 
     const request = net.request({ method: "GET", url, redirect: "follow" });
+    timer = setTimeout(() => {
+      request.abort();
+      fail(new Error("Web Store download timed out"));
+    }, 90_000);
     request.on("error", fail);
     request.on("response", (response) => {
       const status = response.statusCode;
@@ -63,6 +72,11 @@ export async function downloadCrxById(id: string, prodversion: string): Promise<
       // rather than writing a 0-byte file that later fails as "corrupt zip".
       if (status === 204) {
         response.on("data", () => {});
+        if (version) {
+          unchanged = true;
+          resolve();
+          return;
+        }
         fail(new Error(`Extension ${id} isn't available from the Web Store (it may be delisted or region-restricted). Try uploading the .crx/.zip instead.`));
         return;
       }
@@ -78,6 +92,11 @@ export async function downloadCrxById(id: string, prodversion: string): Promise<
       const flow = response as unknown as { pause?: () => void; resume?: () => void };
       response.on("data", (chunk: Buffer) => {
         received += chunk.length;
+        if (received > 150 * 1024 * 1024) {
+          request.abort();
+          fail(new Error("Extension download exceeds 150 MB"));
+          return;
+        }
         if (!stream.write(chunk) && flow.pause && flow.resume) {
           flow.pause();
           stream.once("drain", () => flow.resume!());
@@ -101,10 +120,10 @@ export async function downloadCrxById(id: string, prodversion: string): Promise<
       });
     });
     request.end();
-  }).catch(async (e) => {
+  }).finally(() => clearTimeout(timer)).catch(async (e) => {
     await rm(outPath, { force: true }).catch(() => {});
     throw e as Error;
   });
 
-  return outPath;
+  return unchanged ? null : outPath;
 }

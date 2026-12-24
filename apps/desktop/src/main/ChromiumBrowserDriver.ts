@@ -21,6 +21,7 @@ import { EngineRegistry } from "./engineRegistry.ts";
 import { startBridgeForProfile, stopBridgeForProfile } from "./socks5Bridge";
 import { probeProxyGeo } from "./proxyGeo";
 import { companionDir } from "./extensions/companion";
+import type { ExtensionUpdater } from "./extensions/ExtensionUpdater.ts";
 import { resolveLoadDir } from "./extensions/extensionStore.ts";
 import { sanitizeStartUrl } from "./startPage";
 
@@ -101,6 +102,7 @@ export interface ChromiumBrowserDriverOptions {
   /** Root of the shared extension store, e.g. `<userData>/data/extension-store`.
    *  Used to resolve shared extension references to their on-disk load dir. */
   extensionStoreRoot: string;
+  extensionUpdater?: Pick<ExtensionUpdater, "prepare">;
   /**
    * Decide, per launch, whether to pass `--no-sandbox` to the engine child
    * (the Linux AppArmor flow — detect restriction, verify/offer the secure
@@ -151,6 +153,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
   private readonly engineRegistry: EngineRegistry;
   private readonly getDefaultEngine: () => BrowserEngine;
   private readonly onCompanionInstall?: NonNullable<ChromiumBrowserDriverOptions["onCompanionInstall"]>;
+  private readonly extensionUpdater?: ChromiumBrowserDriverOptions["extensionUpdater"];
   private readonly extensionStoreRoot: string;
   private readonly resolveSandboxDecision?: (ctx: {
     engine: BrowserEngine;
@@ -165,6 +168,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     this.getDefaultEngine = opts.getDefaultEngine;
     this.onCompanionInstall = opts.onCompanionInstall;
     this.extensionStoreRoot = opts.extensionStoreRoot;
+    this.extensionUpdater = opts.extensionUpdater;
     this.resolveSandboxDecision = opts.resolveSandboxDecision;
     this.onSandboxInactive = opts.onSandboxInactive;
   }
@@ -468,10 +472,14 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     // CloakBrowser's own `extension_paths` emits; requires the persistent
     // user-data-dir we already use. Extensions live under the profile dir
     // (shared across engines), so we pass absolute paths.
+    const pending = await this.extensionUpdater?.prepare(profileId).catch(error => {
+      console.warn("[extensions] Could not prepare updates", error);
+      return undefined;
+    });
     const extensionDirs: string[] = [];
     const companion = headless ? undefined : companionDir();
     if (companion) extensionDirs.push(companion);
-    for (const ext of profile.extensions ?? []) {
+    for (const ext of pending?.extensions ?? profile.extensions ?? []) {
       if (!ext.enabled) continue;
       // Resolve both shared store entries and legacy per-profile copies.
       const dir = resolveLoadDir(ext, profile.dataDir, this.extensionStoreRoot);
@@ -793,6 +801,11 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     };
     record = r;
     this.running.set(profileId, r);
+    try {
+      pending?.commit();
+    } catch (error) {
+      console.warn("[extensions] Could not save updated versions", error);
+    }
 
     this.emit("running-changed", { kind: "launched", profileId });
     return { id: profileId, cdpEndpoint, pid, startedAt };

@@ -283,6 +283,22 @@ export function Settings({ onImport }: Props): JSX.Element {
           </label>
         </Row>
 
+        <Row
+          icon={<Boxes size={16} strokeWidth={1.5} />}
+          title="Extension updates"
+          desc="Check Chrome Web Store extensions daily on this device. Updates apply the next time you launch a profile. Local files and folders stay unchanged."
+        >
+          <label className="flex items-center gap-2.5 text-[12px] text-slate-400 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.extensionAutoUpdate !== false}
+              onChange={(e) => void patch({ extensionAutoUpdate: e.target.checked })}
+              className="w-3.5 h-3.5 rounded accent-purple-500"
+            />
+            Automatically update Web Store extensions
+          </label>
+        </Row>
+
         {sandbox && sandbox.state !== "n/a" && sandbox.state !== "not-restricted" && (
           <Row
             icon={<ShieldAlert size={16} strokeWidth={1.5} />}
