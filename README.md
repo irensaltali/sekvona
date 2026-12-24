@@ -258,7 +258,7 @@ A verified download is shared across profiles. Each Chromium profile uses the up
 
 ## Fork releases and updates
 
-GitHub installs use this fork’s GitHub Releases feed. Developer ID signed macOS releases, Windows NSIS releases, and Linux AppImages can download and install updates through the app. Older ad-hoc macOS installs link to the matching DMG. Install the first Developer ID signed DMG once to enable in-app installation for later releases. Mac App Store and TestFlight installations update through Apple. Kopia is bundled in Mac releases; Windows/Linux Cloud Sync requires a compatible Kopia installation on PATH.
+GitHub installs use this fork’s GitHub Releases feed. With automatic app checks enabled, Sekvona checks 8 seconds after startup, then 30 minutes after each successful check or download. A failed check or download retries after 5 minutes. Developer ID signed macOS releases, Windows NSIS releases, and Linux AppImages can download and install updates through the app. Older ad-hoc macOS installs link to the matching DMG. Install the first Developer ID signed DMG once to enable in-app installation for later releases. Mac App Store and TestFlight installations update through Apple. Kopia is bundled in Mac releases; Windows/Linux Cloud Sync requires a compatible Kopia installation on PATH.
 
 Every promotion to `main` starts the GitHub Release workflow. CI reserves the next patch tag on the merge commit and sets that version in the build workspace. To choose a higher major or minor version, commit the version bump through a feature PR to `development` before promoting it. For example, run `yarn release:version 0.6.0` on the feature branch.
 

@@ -1403,6 +1403,7 @@ app.on("before-quit", async (e) => {
   if (quitState === "cleaning") return;
   quitState = "cleaning";
   try {
+    updater?.stop();
     extensionsService?.updater.stop();
     if (credentialSyncTimer) clearInterval(credentialSyncTimer);
     await syncController?.prepareToQuit().catch((e: unknown) => {
