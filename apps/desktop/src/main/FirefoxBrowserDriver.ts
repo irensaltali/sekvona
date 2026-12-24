@@ -132,7 +132,7 @@ export class FirefoxBrowserDriver extends EventEmitter implements BrowserDriver 
     return super.emit(event, ...args);
   }
 
-  async launch(profileId: ProfileId): Promise<LaunchedProfile> {
+  async launch(profileId: ProfileId, headless = false): Promise<LaunchedProfile> {
     const existing = this.running.get(profileId);
     if (existing) {
       return { id: profileId, cdpEndpoint: "", pid: existing.pid, startedAt: existing.startedAt };
@@ -140,14 +140,14 @@ export class FirefoxBrowserDriver extends EventEmitter implements BrowserDriver 
     // Deduplicate concurrent launches for the same profile.
     const inflight = this.launching.get(profileId);
     if (inflight) return inflight;
-    const promise = this._doLaunch(profileId).finally(() => {
+    const promise = this._doLaunch(profileId, headless).finally(() => {
       this.launching.delete(profileId);
     });
     this.launching.set(profileId, promise);
     return promise;
   }
 
-  private async _doLaunch(profileId: ProfileId): Promise<LaunchedProfile> {
+  private async _doLaunch(profileId: ProfileId, headless: boolean): Promise<LaunchedProfile> {
     const existing = this.running.get(profileId);
     if (existing) {
       return { id: profileId, cdpEndpoint: "", pid: existing.pid, startedAt: existing.startedAt };
@@ -195,11 +195,11 @@ export class FirefoxBrowserDriver extends EventEmitter implements BrowserDriver 
     // profiles, matching the Chromium engine's non-proxied-UDP hardening. A page
     // otherwise leaks the operator's real address via STUN outside the proxy.
     const config: Record<string, unknown> = {
-      headless: false,
       exclude_addons: ["UBO"],
       env: minimalChildEnv(),
       ...(proxy ? { block_webrtc: true } : {}),
       ...(this.buildFingerprintConfig ? this.buildFingerprintConfig(profile) : {}),
+      headless,
     };
 
     let context: BrowserContext;

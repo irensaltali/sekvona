@@ -56,7 +56,10 @@ class SpyDriver implements BrowserDriver {
   respond: (method: string, params?: Record<string, unknown>) => unknown = () => ({ ok: true });
   navigated: string[] = [];
 
-  async launch(profileId: ProfileId): Promise<LaunchedProfile> {
+  headless = true;
+  isHeadless() { return this.headless; }
+  async launch(profileId: ProfileId, headless = false): Promise<LaunchedProfile> {
+    this.headless = headless;
     this.running.add(profileId);
     return { id: profileId, cdpEndpoint: "http://127.0.0.1:0", pid: 1, startedAt: new Date().toISOString() };
   }
@@ -186,9 +189,33 @@ test("initialize supports autonomous authorized work without blanket human hando
     // CAPTCHA/2FA themselves (anti-abuse guardrail, from the security review).
     assert.match(instructions, /CAPTCHA.*do not attempt to solve or bypass it yourself/);
     // Autonomy does not remove the product's technical or authorized-use constraints.
-    assert.match(instructions, /no headless mode/);
+    assert.match(instructions, /MCP launches headless sessions/);
     assert.match(instructions, /Do not create or launch profiles in bulk to farm accounts/);
     assert.match(instructions, /authorized workflows/);
+  } finally {
+    await client.close();
+  }
+});
+
+test("MCP uses a background lifecycle and leaves visible profiles alone", async () => {
+  const driver = new SpyDriver();
+  const client = await connect(driver, {
+    profileManager: { get: () => ({ id: "p" }) } as unknown as ProfileManager,
+    profileLifecycle: { launch: (id, headless) => driver.launch(id, headless) },
+  });
+  const args = { profile_id: "p" };
+  try {
+    assert.equal((await call(client, "launch_profile", args)).isError, false);
+    assert.equal(driver.headless, true);
+    await driver.close("p");
+    await driver.launch("p");
+    for (const name of ["launch_profile", "navigate", "activate_tab", "close_profile", "delete_profile"]) {
+      const result = await call(client, name, { ...args, url: "https://example.org", target_id: "tab" });
+      assert.equal(result.isError, true, name);
+      assert.match(result.parsed.error.message, /desktop/);
+    }
+    assert.ok(driver.isRunning("p"));
+    assert.equal(driver.calls.length + driver.navigated.length, 0);
   } finally {
     await client.close();
   }
@@ -294,6 +321,7 @@ test("embedded profile lifecycle hooks wrap MCP CRUD and launch operations", asy
     assert.equal(updated.isError, false);
     const launched = await call(client, "launch_profile", { profile_id: id });
     assert.equal(launched.isError, false);
+    assert.equal(driver.headless, true);
     const deleted = await call(client, "delete_profile", { profile_id: id });
     assert.equal(deleted.isError, false);
 
