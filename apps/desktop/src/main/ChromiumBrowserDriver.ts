@@ -1,4 +1,5 @@
 import { app } from "electron";
+import { type ManualPage, pageOrigin } from "./ManualPage.ts";
 import { BRAND } from "./brand";
 import { spawn, execFile, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -74,6 +75,8 @@ interface RunningProcess {
   pid: number;
   startedAt: string;
   session: CdpSession;
+  selected?: CdpSession;
+  headless: boolean;
   /** The engine's `--user-data-dir`. Used to sweep any lingering browser
    *  process that still holds this profile's data dir on shutdown. */
   browserDataDir: string;
@@ -681,6 +684,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
       if (record) {
         const wasTracked = this.running.has(profileId);
         clearInterval(record.windowWatcher);
+        void record.selected?.close().catch(() => {});
         void session.close().catch(() => {});
         void stopBridgeForProfile(profileId).catch(() => {});
         this.running.delete(profileId);
@@ -796,6 +800,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
       pid,
       startedAt,
       session,
+      headless,
       browserDataDir,
       windowWatcher,
     };
@@ -931,21 +936,98 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
   }
 
   async listTabs(profileId: ProfileId, sessionId?: string): Promise<unknown> {
-    return this.cdpSend(profileId, "Target.getTargets", {}, sessionId, { safe: true });
+    const running = this.running.get(profileId);
+    if (!running) throw new Error("Profile is not running");
+    return running.session.cdpSend("Target.getTargets", {}, sessionId, { safe: true });
   }
 
   async newTab(profileId: ProfileId, url?: string, sessionId?: string): Promise<unknown> {
-    return this.cdpSend(
-      profileId,
-      "Target.createTarget",
-      { url: url ?? "about:blank" },
-      sessionId,
-      { safe: true },
-    );
+    const running = this.running.get(profileId);
+    if (!running) throw new Error("Profile is not running");
+    const result = await running.session.cdpSend("Target.createTarget",
+      { url: url ?? "about:blank", background: !running.headless }, sessionId) as { targetId: string };
+    await this.activateTab(profileId, result.targetId);
+    return result;
   }
 
-  async activateTab(profileId: ProfileId, targetId: string, sessionId?: string): Promise<unknown> {
-    return this.cdpSend(profileId, "Target.activateTarget", { targetId }, sessionId, { safe: true });
+  private async pageConnection(profileId: string, targetId: string): Promise<CdpSession> {
+    const running = this.running.get(profileId);
+    if (!running) throw new Error("Profile is not running");
+    const tabs = await this.listTabs(profileId) as { targetInfos: { targetId: string; type: string }[] };
+    // The CDP library also accepts socket URLs. Only ever pass actual page IDs
+    // enumerated by this browser, never an arbitrary string from a caller.
+    if (!/^[a-f0-9]+$/i.test(targetId) ||
+        !tabs.targetInfos.some(t => t.type === "page" && t.targetId === targetId)) {
+      throw new Error("Unknown page in this profile");
+    }
+    const session = new CdpSession({ port: running.port, targetId, engine: "cloakbrowser" });
+    try {
+      await session.connect();
+      if (this.running.get(profileId) !== running) throw new Error("Profile changed during attach");
+      return session;
+    } catch (error) {
+      await session.close().catch(() => {});
+      throw error;
+    }
+  }
+
+  async activateTab(profileId: ProfileId, targetId: string): Promise<unknown> {
+    const running = this.running.get(profileId);
+    if (!running) throw new Error("Profile is not running");
+    const next = await this.pageConnection(profileId, targetId);
+    const previous = running.selected;
+    running.selected = next;
+    void previous?.close().catch(() => {});
+    // Only headless targets need a visibility change. Never foreground a
+    // desktop tab to select it for automation.
+    if (running.headless) await next.cdpSend("Target.activateTarget", { targetId });
+    return { targetId, activated: running.headless };
+  }
+
+  async manualPage(profileId: string, requested?: string): Promise<ManualPage> {
+    const id = requested ?? (await this.requireSession(profileId).cdpSend("Target.getTargetInfo") as {
+      targetInfo: { targetId: string };
+    }).targetInfo.targetId;
+    const session = await this.pageConnection(profileId, id);
+    const send = (method: string, args?: Record<string, unknown>) => session.cdpSend(method, args);
+    let width = 0, height = 0;
+    return {
+      id,
+      async frame() {
+        const { targetInfo } = await send("Target.getTargetInfo") as { targetInfo: { url: string } };
+        const metrics = await send("Page.getLayoutMetrics") as {
+          cssVisualViewport: { clientWidth: number; clientHeight: number };
+        };
+        width = metrics.cssVisualViewport.clientWidth;
+        height = metrics.cssVisualViewport.clientHeight;
+        const { data } = await send("Page.captureScreenshot", { format: "jpeg", quality: 80 }) as { data: string };
+        return { image: data, origin: pageOrigin(targetInfo.url) };
+      },
+      async input(event, expectedOrigin) {
+        const { targetInfo } = await send("Target.getTargetInfo") as { targetInfo: { url: string } };
+        if (pageOrigin(targetInfo.url) !== expectedOrigin) return;
+        if (event.kind === "text") {
+          await send("Input.insertText", { text: event.text });
+        } else if (event.kind === "key") {
+          const codes: Record<string, number> = { Enter: 13, Tab: 9, Backspace: 8, Escape: 27,
+            Delete: 46, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
+          const key = { key: event.key, code: event.key, windowsVirtualKeyCode: codes[event.key],
+            modifiers: event.shift ? 8 : 0 };
+          await send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...key });
+          await send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+        } else {
+          const point = { x: event.x * width, y: event.y * height };
+          if (event.kind === "scroll") {
+            await send("Input.dispatchMouseEvent", { type: "mouseWheel", ...point, deltaX: 0, deltaY: event.deltaY });
+          } else {
+            const click = { ...point, button: "left", clickCount: 1 };
+            await send("Input.dispatchMouseEvent", { type: "mousePressed", ...click });
+            await send("Input.dispatchMouseEvent", { type: "mouseReleased", ...click });
+          }
+        }
+      },
+      dispose() { void session.close().catch(() => {}); },
+    };
   }
 
   async closeTab(profileId: ProfileId, targetId: string, sessionId?: string): Promise<unknown> {
@@ -960,7 +1042,7 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
   private requireSession(profileId: ProfileId): CdpSession {
     const r = this.running.get(profileId);
     if (!r) throw new Error(`Profile ${profileId} is not running`);
-    return r.session;
+    return r.selected ?? r.session;
   }
 
   private allocatePort(): Promise<number> {

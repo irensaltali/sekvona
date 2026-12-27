@@ -197,7 +197,7 @@ test("initialize supports autonomous authorized work without blanket human hando
   }
 });
 
-test("MCP uses a background lifecycle and leaves visible profiles alone", async () => {
+test("MCP reuses desktop sessions but cannot close the profile or its tabs", async () => {
   const driver = new SpyDriver();
   const client = await connect(driver, {
     profileManager: { get: () => ({ id: "p" }) } as unknown as ProfileManager,
@@ -205,17 +205,23 @@ test("MCP uses a background lifecycle and leaves visible profiles alone", async 
   });
   const args = { profile_id: "p" };
   try {
-    assert.equal((await call(client, "launch_profile", args)).isError, false);
-    assert.equal(driver.headless, true);
-    await driver.close("p");
-    await driver.launch("p");
-    for (const name of ["launch_profile", "navigate", "activate_tab", "close_profile", "delete_profile"]) {
-      const result = await call(client, name, { ...args, url: "https://example.org", target_id: "tab" });
+    assert.equal((await call(client, "launch_profile", { ...args, headless: "false" })).isError, true);
+    assert.equal(driver.isRunning("p"), false);
+    const opened = await call(client, "launch_profile", { ...args, headless: false });
+    assert.equal(opened.parsed.headless, false);
+    assert.equal(opened.parsed.cdpEndpoint, undefined);
+    assert.equal(driver.headless, false);
+    const attached = await call(client, "launch_profile", args);
+    assert.equal(attached.parsed.alreadyRunning, true);
+    assert.equal(attached.parsed.headless, false);
+    assert.equal((await call(client, "list_tabs", args)).isError, false);
+    for (const name of ["close_profile", "close_tab", "delete_profile", "cdp_send"]) {
+      const result = await call(client, name, { ...args, method: "Target.activateTarget", target_id: "tab" });
       assert.equal(result.isError, true, name);
       assert.match(result.parsed.error.message, /desktop/);
     }
     assert.ok(driver.isRunning("p"));
-    assert.equal(driver.calls.length + driver.navigated.length, 0);
+    assert.equal(driver.calls.length, 1);
   } finally {
     await client.close();
   }

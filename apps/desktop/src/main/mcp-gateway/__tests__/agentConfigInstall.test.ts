@@ -15,6 +15,7 @@ import test from "node:test";
 
 import { parse as tomlParse } from "@iarna/toml";
 
+import { hashDesired } from "../AgentConfigManager.ts";
 import { GatewayService } from "../GatewayService.ts";
 import { GatewayController } from "../GatewayController.ts";
 import { adapterFor } from "../agentAdapters.ts";
@@ -718,6 +719,33 @@ test("directory operations on an unknown project report not-found", async () => 
       if (!res.ok) assert.equal(res.error.code, "not-found");
     }
     await svc.shutdown();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("startup upgrades the old Codex browser block and preserves other settings", async () => {
+  const dir = tmp();
+  const ws = mkws(dir);
+  try {
+    const svc = makeService(dir);
+    await svc.start();
+    const ctl = makeController(svc);
+    await seed(ctl);
+    await ctl.bindProfile("proj", "profile-1");
+    await ctl.setDirectoryAgents("proj", ws, ["codex"]);
+    const file = configPath(ws, "codex");
+    const current = readFileSync(file, "utf8");
+    assert.match(current, /tool_timeout_sec = 45/);
+    writeFileSync(file, "# custom setting\n" + current.replace(/^(startup|tool)_timeout_sec = \d+\n/gm, ""));
+    await svc.workspaces.updateAgentState("proj", ws, "codex", {
+      desiredHash: hashDesired(svc.desiredEndpointsFor("proj")),
+    });
+    await svc.shutdown();
+    const next = makeService(dir);
+    await next.start();
+    assert.equal(readFileSync(file, "utf8"), "# custom setting\n\n" + current);
+    await next.shutdown();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

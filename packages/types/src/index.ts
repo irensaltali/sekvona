@@ -241,6 +241,7 @@ export interface ProfileSummary {
   tags: string[];
   lastOpenedAt?: string;
   isRunning: boolean;
+  headless?: boolean;
   /** User-picked emoji avatar (empty → GUI derives a default from name/tags/id). */
   icon?: string;
   /** Proxy config (denormalised so the GUI can render a proxy chip without a second fetch) */

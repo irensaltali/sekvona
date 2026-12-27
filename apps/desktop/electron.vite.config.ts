@@ -75,7 +75,10 @@ export default defineConfig({
     build: {
       rollupOptions: {
         external: ["electron"],
-        input: { index: resolve(__dirname, "src/preload/index.ts") },
+        input: {
+          index: resolve(__dirname, "src/preload/index.ts"),
+          manual: resolve(__dirname, "src/preload/manual.ts"),
+        },
       },
     },
   },

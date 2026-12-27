@@ -178,6 +178,11 @@ export function ProfileRow({
           isRunning || terminating ? "opacity-100" : "opacity-0 group-hover:opacity-100",
         )}
       >
+        {profile.isRunning && profile.headless && !terminating && (
+          <Button variant="accent" size="sm" onClick={e => { e.stopPropagation(); void onLaunch(); }}>
+            Show
+          </Button>
+        )}
         {terminating ? (
           <Button
             variant="secondary"

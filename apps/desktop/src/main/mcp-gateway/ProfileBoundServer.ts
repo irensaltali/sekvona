@@ -10,10 +10,8 @@
  *     Callers on this endpoint neither see nor supply it; the bound id is
  *     injected by the server before the call reaches the real tool body.
  *   - Profile-library tools are BLOCKED entirely: list_profiles,
- *     create_profile, update_profile, delete_profile, list_fingerprint_options,
- *     launch_profile, close_profile. A project-scoped client can never
- *     enumerate, create, mutate, delete, or lifecycle profiles, nor learn that
- *     other profiles exist.
+ *     create_profile, update_profile, delete_profile, list_fingerprint_options.
+ *     Lifecycle tools are restricted to the bound profile.
  *   - Any attempt to smuggle a `profile_id` (or other cross-profile field) in
  *     the arguments is rejected before the injected id is applied.
  *
@@ -32,6 +30,8 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
   CallToolRequestSchema,
+  ErrorCode,
+  McpError,
   ListToolsRequestSchema,
   type CallToolResult,
   type Tool,
@@ -47,7 +47,7 @@ import {
 /**
  * Page-drive tools exposed on a project-bound browser endpoint. Every one takes
  * a `profile_id` in the global surface; here it is injected and stripped from
- * the advertised schema. Profile-library / lifecycle tools are intentionally
+ * the advertised schema. Profile-library tools are intentionally
  * absent so a bound client cannot enumerate or manage the library.
  */
 export const BOUND_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
@@ -162,18 +162,20 @@ export async function createProfileBoundServer(
         instructions:
           "This endpoint drives ONE browser profile bound to this project. Page tools " +
           "(navigate/click/type/extract/screenshot/…) take no profile_id — it is fixed. " +
-          "Use launch_profile to start a background browser and close_profile to close it; both are " +
-          "idempotent. Profile library tools (list/create/update/delete) are not available here.",
+          "launch_profile defaults to headless=true. activate_tab cannot show a desktop window. " +
+          "Only on explicit user request for manual login use headless=false to show the same session. " +
+          "Reuse an existing desktop browser without disrupting user input. MCP cannot close " +
+          "visible windows. Profile library tools (list/create/update/delete) are not available here.",
       },
     );
 
-    server.setRequestHandler(ListToolsRequestSchema, async () => {
-      const listed = await client.listTools();
+    server.setRequestHandler(ListToolsRequestSchema, async (_req, { signal }) => {
+      const listed = await client.listTools(undefined, { signal, timeout: 5_000 });
       const tools = listed.tools.filter((t) => BOUND_TOOL_NAMES.has(t.name)).map(stripProfileId);
       return { tools };
     });
 
-    server.setRequestHandler(CallToolRequestSchema, async (req): Promise<CallToolResult> => {
+    server.setRequestHandler(CallToolRequestSchema, async (req, { signal }): Promise<CallToolResult> => {
       const name = req.params.name;
       if (!BOUND_TOOL_NAMES.has(name)) {
         return {
@@ -213,8 +215,26 @@ export async function createProfileBoundServer(
       // Inject the bound profile id AFTER the forbidden-key check so a client can
       // never override it.
       const injected = { ...args, profile_id: boundProfileId };
-      const result = await client.callTool({ name, arguments: injected });
-      return result as CallToolResult;
+      // Leave room for the default 30s page waits and return before the Codex
+      // timeout. Cancellation releases the request, never the browser profile.
+      const timeout = name === "list_tabs" ? 8_000 : name === "launch_profile" ? 35_000 : 40_000;
+      try {
+        return await client.callTool({ name, arguments: injected }, undefined, {
+          signal, timeout,
+        }) as CallToolResult;
+      } catch (error) {
+        if (!(error instanceof McpError) || error.code !== ErrorCode.RequestTimeout) throw error;
+        return {
+          isError: true,
+          content: [{
+            type: "text",
+            text: JSON.stringify({ error: {
+              code: "TIMEOUT",
+              message: `${name} did not respond within ${timeout / 1000}s. The action may still finish. Check the profile state before retrying.`,
+            } }),
+          }],
+        };
+      }
     });
 
     sessionServers.add(server);
