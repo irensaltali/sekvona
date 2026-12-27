@@ -97,6 +97,8 @@ bearer_token_env_var = "MULTIZEN_PROJECT_ZABIT_A1B2C3_TOKEN"
 
 [mcp_servers.m_zabit_browser]
 url = "${BASE}/mcp/projects/zabit/browser"
+startup_timeout_sec = 8
+tool_timeout_sec = 45
 
 # <<< sekvona:zabit
 `,

@@ -1,3 +1,4 @@
+import type { ManualPage } from "./ManualPage.ts";
 import { EventEmitter } from "node:events";
 import { resolveEngine } from "@multizen/types";
 import type { BrowserEngine, LaunchedProfile, ProfileId } from "@multizen/types";
@@ -80,7 +81,7 @@ export class EngineRouter extends EventEmitter implements BrowserDriver {
       this.bindings.delete(change.profileId);
       this.background.delete(change.profileId);
     }
-    this.emit("running-changed", change);
+    if (change.kind !== "launched") this.emit("running-changed", change);
   }
 
   /** The engine a not-yet-running profile would launch on. */
@@ -125,6 +126,12 @@ export class EngineRouter extends EventEmitter implements BrowserDriver {
     return driver;
   }
 
+  readonly desktopViews = new Set<ProfileId>();
+
+  hasDesktopView(profileId: ProfileId): boolean {
+    return this.desktopViews.has(profileId);
+  }
+
   isHeadless(profileId: ProfileId): boolean {
     return this.background.has(profileId);
   }
@@ -140,12 +147,7 @@ export class EngineRouter extends EventEmitter implements BrowserDriver {
 
     const bound = this.bindings.get(profileId);
     const inFlight = this.launching.get(profileId);
-    if ((bound || inFlight) && this.isHeadless(profileId) !== headless) {
-      throw new Error(headless
-        ? "Profile is open on the desktop. Close it manually before starting MCP."
-        : "Profile is running in the background. Stop it before opening a window.");
-    }
-    if (bound) return bound.launch(profileId, headless); // idempotent — already running
+    if (bound) return bound.launch(profileId, this.isHeadless(profileId));
 
     // Deduplicate concurrent launch() calls for the same profile: return the
     // in-flight promise rather than starting a second launch.
@@ -161,6 +163,7 @@ export class EngineRouter extends EventEmitter implements BrowserDriver {
       const driver = await this.driverForEngine(engine);
       const result = await driver.launch(profileId, headless);
       this.bindings.set(profileId, driver);
+      this.emit("running-changed", { kind: "launched", profileId });
       return result;
     })();
 
@@ -242,7 +245,17 @@ export class EngineRouter extends EventEmitter implements BrowserDriver {
   }
 
   async openTab(profileId: ProfileId, url: string): Promise<void> {
-    await this.require(profileId).newTab(profileId, url);
+    const driver = this.require(profileId);
+    if (driver === this.firefoxDriver) await this.firefoxDriver.newTab(profileId, url, undefined, true);
+    else await this.chromiumDriver.openTab(profileId, url);
+  }
+
+  manualPage(profileId: string, target?: string): Promise<ManualPage> {
+    if (!this.isHeadless(profileId)) throw new Error("Profile already has a desktop window");
+    const driver = this.require(profileId);
+    return driver === this.firefoxDriver
+      ? this.firefoxDriver.manualPage(profileId, target)
+      : this.chromiumDriver.manualPage(profileId, target);
   }
 
   countProcessesUsingDataDir(dataDir: string): Promise<number> {

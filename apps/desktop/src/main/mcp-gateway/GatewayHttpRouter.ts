@@ -6,7 +6,7 @@
  * `/messages`, `/healthz`. It handles exactly:
  *
  *   POST|GET|DELETE /mcp/proxies/:project/:server   — relay to an upstream
- *   POST|GET|DELETE /mcp/projects/:project/browser  — profile-bound browser
+ *   POST            /mcp/projects/:project/browser  — profile-bound browser
  *
  * and returns `false` (fall through to global handling) for every other path,
  * so `/mcp` (broad), `/sse`, `/messages`, `/healthz` behave exactly as before.
@@ -18,18 +18,15 @@
  * NEVER forwarded upstream (the connector composes only configured headers).
  * There is NO CORS: no `Access-Control-*` header is ever emitted.
  *
- * Stateful sessions use the core {@link SessionManager} (Streamable HTTP session
- * lifecycle) plus, for proxy routes, a {@link RelaySession} bridged to the
- * upstream through {@link GatewayRuntime}; for browser routes, the SDK's
- * StreamableHTTPServerTransport driving a per-session profile-bound server.
+ * Proxy sessions retain their relay. Browser work lives in the profile driver.
+ * A fresh JSON transport for each browser POST avoids long-lived SSE connections
+ * and lets the next call work after a client disconnect or gateway restart.
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { randomBytes } from "node:crypto";
 
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
-  parseBearer,
   Router,
   SessionManager,
   SESSION_ID_HEADER,
@@ -67,19 +64,13 @@ export interface GatewayHttpDeps {
   readonly allowedHosts: readonly string[];
 }
 
-interface BrowserSession {
-  readonly transport: StreamableHTTPServerTransport;
-  readonly projectId: string;
-}
-
 export class GatewayHttpRouter {
   private readonly router: Router;
   /** Downstream Streamable HTTP sessions for proxy routes. */
   private readonly proxySessions = new SessionManager();
   /** Which upstream a proxy session targets. */
   private readonly proxyTargets = new Map<string, { project: string; server: string }>();
-  /** SDK transports for browser-route sessions, keyed by session id. */
-  private readonly browserSessions = new Map<string, BrowserSession>();
+  private readonly browserRequests = new Set<() => void>();
 
   constructor(private readonly deps: GatewayHttpDeps) {
     // The core Router's policyFor is synchronous, so we run the (async) auth
@@ -105,6 +96,18 @@ export class GatewayHttpRouter {
     const route = this.matches(path);
     if (!route) return false; // Not a gateway route — fall through.
 
+    // Bound the entire browser request, including a stalled vault, partial
+    // POST or disconnected SDK transport. Never dispatch after the deadline.
+    if (route.kind === "browser") {
+      const watchdog = setTimeout(() => {
+        if (!res.headersSent) this.deny(res, 504, "timeout", "Browser MCP request timed out");
+        else if (!res.writableEnded) res.destroy();
+      }, 43_000);
+      watchdog.unref();
+      res.on("close", () => clearTimeout(watchdog));
+      res.on("finish", () => clearTimeout(watchdog));
+    }
+
     // Resolve the project auth policy (may read a token from the vault) and run
     // the full gate suite via a per-request Router bound to that policy.
     let policy: ProjectAuthPolicy | undefined;
@@ -115,6 +118,7 @@ export class GatewayHttpRouter {
       this.deny(res, 503, "service-unavailable", "auth policy could not be resolved");
       return true;
     }
+    if (res.destroyed || res.writableEnded) return true;
     const gated = new Router(() => policy ?? { authRequired: false }, {
       allowedHosts: this.deps.allowedHosts,
       maxBodyBytes: MAX_BODY_BYTES,
@@ -152,67 +156,46 @@ export class GatewayHttpRouter {
     res: ServerResponse,
     projectId: string,
   ): Promise<void> {
+    // A client from a stateful build must initialize again without the old ID.
+    // Never dispatch the original call or replay a potentially mutating tool.
+    if (req.headers[SESSION_ID_HEADER] !== undefined) {
+      this.deny(res, 404, "not-found", "Expired MCP session. Reinitialize without Mcp-Session-Id.");
+      return;
+    }
+    if (req.method !== "POST") {
+      res.writeHead(405, { allow: "POST" }).end("Browser MCP uses stateless POST requests");
+      return;
+    }
+
+    const body = await this.readBody(req, res);
+    if (body === undefined || res.destroyed || res.writableEnded) return;
     const bound = await this.deps.boundServerFor(projectId).catch(() => null);
+    if (res.destroyed || res.writableEnded) return;
     if (!bound) {
       this.deny(res, 404, "not-found", "no browser profile bound to this project");
       return;
     }
-    const sid = firstHeader(req.headers[SESSION_ID_HEADER]);
-    const method = (req.method ?? "GET").toUpperCase();
 
-    if (method === "POST") {
-      const body = await this.readBody(req, res);
-      if (body === undefined) return; // response already written (413/400)
-      let existing = sid ? this.browserSessions.get(sid) : undefined;
-      if (existing && existing.projectId !== projectId) {
-        this.deny(res, 403, "forbidden", "session belongs to a different project");
-        return;
-      }
-      if (!existing) {
-        // A fresh session needs its own SDK Server: one Server cannot attach
-        // to two transports, including a reconnect after an earlier session.
-        const sessionServer = bound.createSessionServer();
-        const transport = new StreamableHTTPServerTransport({
-          sessionIdGenerator: () => cryptoRandomId(),
-          enableJsonResponse: true,
-          enableDnsRebindingProtection: true,
-          allowedHosts: [...this.deps.allowedHosts],
-          onsessioninitialized: (newId: string) => {
-            this.browserSessions.set(newId, { transport, projectId });
-          },
-        });
-        transport.onclose = () => {
-          const id = transport.sessionId;
-          if (id) this.browserSessions.delete(id);
-          void bound.closeSessionServer(sessionServer);
-        };
-        try {
-          await sessionServer.connect(transport);
-        } catch (error) {
-          await bound.closeSessionServer(sessionServer);
-          throw error;
-        }
-        existing = { transport, projectId };
-      }
-      await existing.transport.handleRequest(req, res, body);
-      return;
+    const sessionServer = bound.createSessionServer();
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+      enableDnsRebindingProtection: true,
+      allowedHosts: [...this.deps.allowedHosts],
+    });
+    const cleanup = (): void => {
+      if (!this.browserRequests.delete(cleanup)) return;
+      void bound.closeSessionServer(sessionServer).catch(() => {});
+    };
+    this.browserRequests.add(cleanup);
+    res.once("close", cleanup);
+    res.once("finish", cleanup);
+    try {
+      await sessionServer.connect(transport);
+      if (!res.destroyed && !res.writableEnded) await transport.handleRequest(req, res, body);
+    } finally {
+      cleanup();
     }
-
-    if (method === "GET" || method === "DELETE") {
-      const existing = sid ? this.browserSessions.get(sid) : undefined;
-      if (!existing) {
-        this.deny(res, 404, "not-found", "unknown or terminated session");
-        return;
-      }
-      if (existing.projectId !== projectId) {
-        this.deny(res, 403, "forbidden", "session belongs to a different project");
-        return;
-      }
-      await existing.transport.handleRequest(req, res);
-      return;
-    }
-
-    this.deny(res, 405, "method-not-allowed", `method ${method} not allowed`);
   }
 
   // ── proxy route (relay to upstream) ───────────────────────────────────────
@@ -460,6 +443,7 @@ export class GatewayHttpRouter {
         settled = true;
         resolve(v);
       };
+      req.once("aborted", () => done(undefined));
       req.on("data", (c: Buffer) => {
         size += c.length;
         if (size > MAX_BODY_BYTES) {
@@ -493,11 +477,7 @@ export class GatewayHttpRouter {
 
   /** Terminate all sessions (gateway shutdown). */
   async shutdown(): Promise<void> {
-    for (const [id] of this.browserSessions) {
-      const s = this.browserSessions.get(id);
-      await s?.transport.close().catch(() => {});
-    }
-    this.browserSessions.clear();
+    for (const cleanup of this.browserRequests) cleanup();
     for (const [id] of this.proxyTargets) {
       await this.deps.runtime.closeSession(id).catch(() => {});
     }
@@ -510,9 +490,4 @@ export class GatewayHttpRouter {
 function firstHeader(v: string | string[] | undefined): string | undefined {
   if (Array.isArray(v)) return v[0];
   return v;
-}
-
-function cryptoRandomId(): string {
-  // 256 bits of CSPRNG entropy, hex — unguessable session handle.
-  return randomBytes(32).toString("hex");
 }

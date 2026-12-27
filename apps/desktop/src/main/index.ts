@@ -37,6 +37,8 @@ import type {
 import { isBrowserEngine, resolveEngine } from "@multizen/types";
 import { ChromiumBrowserDriver } from "./ChromiumBrowserDriver.ts";
 import { EngineRegistry } from "./engineRegistry.ts";
+import { ProfileSessions } from "./ProfileSessions.ts";
+import { ManualWindows } from "./ManualWindows.ts";
 import { EngineRouter } from "./engineRouter.ts";
 import { UpdaterService } from "./UpdaterService.ts";
 import { EngineUpdateService } from "./EngineUpdateService.ts";
@@ -665,8 +667,16 @@ app.whenReady().then(async () => {
     }
   };
 
-  function launchProfile(id: string, headless = false) {
-    const start = () => browserDriver.launch(id, headless);
+  const manualWindows = new ManualWindows(browserDriver, id => profileManager.get(id)?.name ?? "Profile");
+  const sessions = new ProfileSessions(startProfile, id => browserDriver.isHeadless(id),
+    id => manualWindows.show(id));
+  const launchProfile = sessions.launch.bind(sessions);
+
+  function startProfile(id: string, headless: boolean, signal?: AbortSignal) {
+    const start = () => {
+      signal?.throwIfAborted();
+      return browserDriver.launch(id, headless);
+    };
     return syncController ? syncController.launch(id, start) : start();
   }
 
@@ -715,6 +725,9 @@ app.whenReady().then(async () => {
   // and — most importantly — external Chromium close where the user quits
   // the browser window directly).
   browserDriver.on("running-changed", (change) => {
+    if (change.kind === "closing") sessions.closingProfile(change.profileId);
+    if (change.kind === "closed") sessions.closed(change.profileId);
+    if (change.kind !== "launched") manualWindows.dismiss(change.profileId);
     sendToRenderer("profiles:running-changed", change);
     // Automatic backup after the browser closes. Both a planned Stop and an
     // external window/⌘Q exit surface as `closed`; `closing` (the transitional
@@ -937,6 +950,7 @@ app.whenReady().then(async () => {
     profileManager.list().map((p) => ({
       ...p,
       isRunning: browserDriver.isRunning(p.id),
+      headless: browserDriver.isHeadless(p.id),
       engine: resolveEngine(p.engine, cachedSettings?.browserEngine ?? "cloakbrowser"),
     })),
   );
@@ -1345,7 +1359,7 @@ app.whenReady().then(async () => {
   createWindow();
 
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (!mainWindow || mainWindow.isDestroyed()) createWindow();
   });
 }).catch((e: unknown) => {
   // A failure anywhere in the async startup would otherwise reject SILENTLY:

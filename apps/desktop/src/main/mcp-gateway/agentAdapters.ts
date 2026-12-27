@@ -378,12 +378,17 @@ function splitAroundBlock(
   };
 }
 
+export const CODEX_BROWSER_TIMEOUTS = ["startup_timeout_sec = 8", "tool_timeout_sec = 45"] as const;
+
 /** Render one project's complete managed block. */
 function renderCodexBlock(projectId: string, desired: readonly DesiredEndpoint[]): string {
   const lines: string[] = [blockBegin(projectId)];
   for (const e of desired) {
     lines.push(`[mcp_servers.${e.key}]`);
     lines.push(`url = ${tomlString(e.url)}`);
+    if (e.key === browserEntryKey(projectId)) {
+      lines.push(...CODEX_BROWSER_TIMEOUTS);
+    }
     if (e.authEnvName !== undefined) {
       // Codex reads the token from this environment variable at connect time;
       // the value is never written into the file.

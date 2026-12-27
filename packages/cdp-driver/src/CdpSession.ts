@@ -43,6 +43,8 @@ function buildSender(client: CDP.Client, sessionId: string | undefined): TargetS
 export interface CdpSessionOptions {
   /** Port the Chromium instance is listening on */
   port: number;
+  /** An existing page selected without activating its desktop window. */
+  targetId?: string;
   /** Optional host override, defaults to localhost */
   host?: string;
   /**
@@ -92,6 +94,7 @@ const CLOAK_RISKY_ENABLE_DOMAINS = new Set(["Runtime", "Network"]);
  */
 export class CdpSession {
   private client: CDP.Client | null = null;
+  private connecting?: Promise<void>;
   private readonly opts: CdpSessionOptions;
   /** Cleanups (e.g. polling intervals) to run on close(). */
   private readonly teardowns: Array<() => void> = [];
@@ -114,13 +117,21 @@ export class CdpSession {
   }
 
   async connect(): Promise<void> {
+    if (this.connecting) return this.connecting;
     if (this.client) return;
+    this.connecting = this.open().finally(() => { this.connecting = undefined; });
+    return this.connecting;
+  }
+
+  private async open(): Promise<void> {
     const host = this.opts.host ?? "localhost";
-    this.client = await CDP({ host, port: this.opts.port });
+    const client = await CDP({ host, port: this.opts.port, target: this.opts.targetId });
+    this.client = client;
     // When the WebSocket drops (browser restart, OS suspend, idle timeout),
     // null the client so the next ensureConnected() call transparently
     // reconnects rather than dying with "WebSocket CLOSED".
-    this.client.on("disconnect", () => {
+    client.on("disconnect", () => {
+      if (this.client !== client) return;
       this.client = null;
       this.safeEnableRefcount.clear();
     });
@@ -135,7 +146,13 @@ export class CdpSession {
     // The big wins from this: (a) Cloudflare/DataDome can't fingerprint
     // our CDP presence via Runtime.enable, (b) CloakBrowser doesn't
     // SIGTRAP on connect.
-    await Page.enable();
+    try {
+      await Page.enable();
+    } catch (error) {
+      if (this.client === client) this.client = null;
+      await client.close().catch(() => {});
+      throw error;
+    }
   }
 
   async close(): Promise<void> {
