@@ -7,10 +7,10 @@ import type { LaunchedProfile, ProfileId } from "@multizen/types";
  * is hooked up.
  */
 export class MockBrowserDriver implements BrowserDriver {
-  private readonly running = new Map<ProfileId, { url: string; pid: number; port: number }>();
+  private readonly running = new Map<ProfileId, { url: string; pid: number; port: number; headless: boolean }>();
   private port = 9222;
 
-  async launch(profileId: ProfileId): Promise<LaunchedProfile> {
+  async launch(profileId: ProfileId, headless = true): Promise<LaunchedProfile> {
     const existing = this.running.get(profileId);
     if (existing) {
       return {
@@ -22,7 +22,7 @@ export class MockBrowserDriver implements BrowserDriver {
     }
     this.port += 1;
     const pid = Math.floor(Math.random() * 100000) + 1000;
-    this.running.set(profileId, { url: "about:blank", pid, port: this.port });
+    this.running.set(profileId, { url: "about:blank", pid, port: this.port, headless });
     return {
       id: profileId,
       cdpEndpoint: `ws://localhost:${this.port}/devtools/browser/mock-${profileId}`,
@@ -33,6 +33,10 @@ export class MockBrowserDriver implements BrowserDriver {
 
   async close(profileId: ProfileId): Promise<void> {
     this.running.delete(profileId);
+  }
+
+  isHeadless(profileId: ProfileId): boolean {
+    return this.running.get(profileId)?.headless ?? false;
   }
 
   isRunning(profileId: ProfileId): boolean {

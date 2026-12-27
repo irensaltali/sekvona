@@ -215,6 +215,7 @@ function rawCdpEnabled(): boolean {
  */
 export interface BrowserDriver {
   isHeadless?(profileId: ProfileId): boolean;
+  hasDesktopView?(profileId: ProfileId): boolean;
   launch(profileId: ProfileId, headless?: boolean): Promise<LaunchedProfile>;
   close(profileId: ProfileId): Promise<void>;
   isRunning(profileId: ProfileId): boolean;
@@ -257,7 +258,7 @@ export interface MultizenMcpServerOptions {
   profileLifecycle?: {
     onCreated?: (profileId: ProfileId) => void | Promise<void>;
     onUpdated?: (profileId: ProfileId) => void | Promise<void>;
-    launch?: BrowserDriver["launch"];
+    launch?: (id: ProfileId, headless: boolean, signal: AbortSignal) => Promise<LaunchedProfile>;
     beforeLaunch?: (profileId: ProfileId) => void | Promise<void>;
     beforeDelete?: (profileId: ProfileId) => void | Promise<void>;
   };
@@ -269,6 +270,7 @@ export interface MultizenMcpServer {
 }
 
 const ProfileIdSchema = z.object({ profile_id: z.string().min(1) });
+const LaunchProfileSchema = ProfileIdSchema.extend({ headless: z.boolean().default(true) }).strict();
 const NavigateSchema = ProfileIdSchema.extend({ url: z.string().url() });
 const ClickSchema = ProfileIdSchema.extend({ selector: z.string().min(1) });
 const TypeSchema = ProfileIdSchema.extend({
@@ -410,8 +412,8 @@ const MULTIZEN_MCP_INSTRUCTIONS = [
   "5. In any situation, if you can complete the authorized task independently using the tools and access available to you, continue. Do not stop and ask a human to perform work you can complete yourself. Ask for help only when a concrete missing prerequisite actually prevents progress.",
   "",
   "Constraints:",
-  "- MCP launches headless sessions. Desktop windows cannot be driven or closed by MCP.",
-  "- On a CAPTCHA, 2FA prompt, or other human-verification wall, do not attempt to solve or bypass it yourself — pause and let the user handle it. Close the background session before opening the profile manually.",
+  "- MCP launches headless sessions by default. Reuse running desktop sessions without focusing or closing them. Only on explicit user request for manual interaction use headless=false. Do not interfere with user input.",
+  "- On a CAPTCHA, 2FA prompt, or other human-verification wall, do not attempt to solve or bypass it yourself — pause and let the user handle it. Never stop a running session to change modes without user approval.",
   "- Do not create or launch profiles in bulk to farm accounts; this tool supports autonomous execution of authorized workflows.",
 ].join("\n");
 
@@ -465,7 +467,7 @@ export function createMultizenMcpServer(opts: MultizenMcpServerOptions): Multize
       : TOOL_DEFINITIONS.filter((t) => t.name !== "cdp_send"),
   }));
 
-  server.setRequestHandler(CallToolRequestSchema, async (req) => {
+  server.setRequestHandler(CallToolRequestSchema, async (req, { signal }) => {
     const name = req.params.name;
     const args = req.params.arguments ?? {};
     const event = activityLog.startCall(name, sanitizeArgsForLog(args));
@@ -473,6 +475,7 @@ export function createMultizenMcpServer(opts: MultizenMcpServerOptions): Multize
 
     try {
       const result = await dispatch(name, args, {
+        signal,
         profileManager,
         browserDriver,
         profileLifecycle: opts.profileLifecycle,
@@ -503,6 +506,7 @@ export function createMultizenMcpServer(opts: MultizenMcpServerOptions): Multize
 }
 
 interface DispatchDeps {
+  signal: AbortSignal;
   profileManager: ProfileManager;
   browserDriver: BrowserDriver;
   profileLifecycle?: MultizenMcpServerOptions["profileLifecycle"];
@@ -514,11 +518,12 @@ function withProfileLock<T>(profileId: string, fn: () => Promise<T>): Promise<T>
   const prior = profileLocks.get(profileId) ?? Promise.resolve();
   let resolveLock!: () => void;
   const lock = new Promise<void>((r) => { resolveLock = r; });
-  profileLocks.set(profileId, prior.then(() => lock));
+  const tail = prior.then(() => lock);
+  profileLocks.set(profileId, tail);
   return prior.then(fn).finally(() => {
     resolveLock();
     // Clean up the map entry once this lock is the head and it resolves.
-    profileLocks.delete(profileId);
+    if (profileLocks.get(profileId) === tail) profileLocks.delete(profileId);
   }) as Promise<T>;
 }
 
@@ -611,26 +616,31 @@ async function dispatch(
       return { devices: deviceCatalog(), locales: localeCatalog() };
     }
     case "launch_profile": {
-      const { profile_id } = ProfileIdSchema.parse(args);
+      const { profile_id, headless } = LaunchProfileSchema.parse(args);
       return withProfileLock(profile_id, async () => {
-      assertProfileExists(profileManager, profile_id);
-      assertBackgroundSession(browserDriver, profile_id);
-      let launched: LaunchedProfile;
-      if (deps.profileLifecycle?.launch) {
-        launched = await deps.profileLifecycle.launch(profile_id, true);
-      } else {
-        await deps.profileLifecycle?.beforeLaunch?.(profile_id);
-        // ChromiumBrowserDriver.launch() handles markOpened internally so
-        // every entry-point (UI, MCP, palette) gets the same timestamp.
-        launched = await browserDriver.launch(profile_id, true);
-      }
-      // Strip cdpEndpoint when raw CDP is disabled — callers with network
-      // access to the listener must not be able to use it outside MCP gates.
-      if (!rawCdpEnabled()) {
-        const { cdpEndpoint: _stripped, ...safe } = launched as LaunchedProfile & { cdpEndpoint?: unknown };
-        return safe;
-      }
-      return launched;
+        deps.signal.throwIfAborted();
+        assertProfileExists(profileManager, profile_id);
+        const alreadyRunning = browserDriver.isRunning(profile_id);
+        if (alreadyRunning && browserDriver.isHeadless?.(profile_id) === false) {
+          return { id: profile_id, headless: false, desktop: true, alreadyRunning };
+        }
+        if (alreadyRunning && !headless && !deps.profileLifecycle?.launch) {
+          throw new Error("This host cannot show an existing background session. The profile remains running.");
+        }
+        let launched: LaunchedProfile;
+        if (deps.profileLifecycle?.launch) {
+          launched = await deps.profileLifecycle.launch(profile_id, headless, deps.signal);
+        } else {
+          await deps.profileLifecycle?.beforeLaunch?.(profile_id);
+          deps.signal.throwIfAborted();
+          launched = await browserDriver.launch(profile_id, headless);
+        }
+        // A visible window belongs to the user, even when raw CDP is enabled.
+        const { cdpEndpoint, ...safe } = launched;
+        const actual = browserDriver.isHeadless?.(profile_id) ?? headless;
+        const desktop = !actual || !!browserDriver.hasDesktopView?.(profile_id);
+        return { ...safe, headless: actual, desktop, alreadyRunning,
+          ...(!desktop && rawCdpEnabled() ? { cdpEndpoint } : {}) };
       });
     }
     case "close_profile": {
@@ -699,6 +709,7 @@ async function dispatch(
     }
     case "close_tab": {
       const { profile_id, target_id, sessionId } = TabIdSchema.parse(args);
+      assertBackgroundSession(browserDriver, profile_id);
       assertProfileRunning(browserDriver, profile_id);
       return await browserDriver.closeTab(profile_id, target_id, sessionId);
     }
@@ -735,6 +746,7 @@ async function dispatch(
         );
       }
       const { profile_id, method, params, sessionId } = CdpSendSchema.parse(args);
+      assertBackgroundSession(browserDriver, profile_id);
       assertProfileRunning(browserDriver, profile_id);
       // Engine-independent gate: denylisted method or blocked URL scheme in any
       // param → CdpPolicyError (FORBIDDEN), driver never called.
@@ -872,16 +884,24 @@ const TOOL_DEFINITIONS = [
   {
     name: "launch_profile",
     description:
-      "Launch or reuse a background browser without opening a desktop window.",
+      "Open a background browser by default. Reuse the running session. For user-requested manual login use headless=false to open a desktop window or a live view of a background session.",
     inputSchema: {
       type: "object",
       required: ["profile_id"],
-      properties: { profile_id: { type: "string" } },
+      additionalProperties: false,
+      properties: {
+        profile_id: { type: "string" },
+        headless: {
+          type: "boolean",
+          default: true,
+          description: "Set false only when the user requests a visible manual window. MCP cannot close a shared session.",
+        },
+      },
     },
   },
   {
     name: "close_profile",
-    description: "Close a running profile. Cookies and state remain on disk.",
+    description: "Close a background profile. Visible desktop windows are protected.",
     inputSchema: {
       type: "object",
       required: ["profile_id"],
@@ -1026,7 +1046,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "activate_tab",
-    description: "Select a tab inside the background browser.",
+    description: "Select a tab for automation without bringing a desktop tab or window forward.",
     inputSchema: {
       type: "object",
       required: ["profile_id", "target_id"],
@@ -1039,7 +1059,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "close_tab",
-    description: "Close a tab via Target.closeTarget.",
+    description: "Close a tab only in a background session with no desktop view.",
     inputSchema: {
       type: "object",
       required: ["profile_id", "target_id"],
@@ -1223,13 +1243,12 @@ function assertProfileExists(pm: ProfileManager, id: string): void {
 }
 
 function assertBackgroundSession(driver: BrowserDriver, id: string): void {
-  if (driver.isRunning(id) && driver.isHeadless?.(id) === false) {
-    throw new Error("Profile is open on the desktop. Close it manually before starting MCP.");
+  if (driver.isRunning(id) && (driver.isHeadless?.(id) === false || driver.hasDesktopView?.(id))) {
+    throw new Error("This operation is blocked while the profile is shared with the desktop. The session remains open.");
   }
 }
 
 function assertProfileRunning(driver: BrowserDriver, id: string): void {
-  assertBackgroundSession(driver, id);
   if (!driver.isRunning(id)) {
     throw new Error(`Profile ${id} is not running. Call launch_profile first.`);
   }

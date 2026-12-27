@@ -56,7 +56,7 @@ import { probeReferencedNames, probeServer } from "./ServerProbe.ts";
 import { GatewayRuntime, type GatewayRuntimeOptions } from "./GatewayRuntime.ts";
 import { GatewayHttpRouter } from "./GatewayHttpRouter.ts";
 import { WorkspaceBindingStore } from "./WorkspaceBindingStore.ts";
-import { AgentConfigManager, type InstallFailure } from "./AgentConfigManager.ts";
+import { AgentConfigManager, hashDesired, type InstallFailure } from "./AgentConfigManager.ts";
 import { canonicalizeWorkspace, ConfigFileTransactor } from "./ConfigFileTransactor.ts";
 import {
   browserEntryKey,
@@ -264,6 +264,7 @@ export class GatewayService {
   private readonly configs = new Map<string, ProjectConfig>();
   /** Cached profile-bound servers keyed by projectId. */
   private readonly boundServers = new Map<string, ProfileBoundServer>();
+  private readonly connecting = new Map<string, Promise<ProfileBoundServer | null>>();
   readonly oauth: OAuthManager;
   private sync: GatewaySyncBridge | null = null;
   private documents: SyncedDocumentStore | null = null;
@@ -450,6 +451,16 @@ export class GatewayService {
     for (const id of legacyProjects) {
       if (this.configs.has(id)) await this.agentConfigs.reconcileProject(id);
     }
+    // Upgrade only existing, current Codex browser blocks generated before
+    // timeout settings were included. Leave unrelated agent files alone.
+    for (const { projectId, directory, agents } of this.workspaces.listAll()) {
+      const codex = agents.find(row => row.agent === "codex");
+      if (codex?.status !== "current" || !codex.ownedKeys.includes(browserEntryKey(projectId))) continue;
+      const desired = this.desiredEndpointsFor(projectId);
+      if (codex.desiredHash === hashDesired(desired) && codex.desiredHash !== hashDesired(desired, "codex")) {
+        await this.agentConfigs.retry(projectId, directory, "codex").catch(() => undefined);
+      }
+    }
     this.skills.start();
     this.startAutoSync();
   }
@@ -464,6 +475,7 @@ export class GatewayService {
     await this.stateWrites;
     await this.httpRouter.shutdown().catch(() => {});
     await this.runtime.shutdown().catch(() => {});
+    await Promise.allSettled(this.connecting.values());
     for (const bound of this.boundServers.values()) {
       await bound.close().catch(() => {});
     }
@@ -1201,14 +1213,23 @@ export class GatewayService {
     if (!config || !config.browserProfileId) return null;
     const cached = this.boundServers.get(projectId);
     if (cached && cached.boundProfileId === config.browserProfileId) return cached;
-    if (cached) await cached.close().catch(() => {});
-    const opts = this.deps.makeBoundServer(projectId, config.browserProfileId);
-    const bound = await createProfileBoundServer({
-      ...opts,
-      boundProfileId: config.browserProfileId,
-    });
-    this.boundServers.set(projectId, bound);
-    return bound;
+    const pending = this.connecting.get(projectId);
+    if (pending) return pending;
+    const profileId = config.browserProfileId;
+    const connect = async () => {
+      if (cached) await this.invalidateBoundServer(projectId);
+      const opts = this.deps.makeBoundServer(projectId, profileId);
+      const bound = await createProfileBoundServer({ ...opts, boundProfileId: profileId });
+      if (this.configs.get(projectId)?.browserProfileId !== profileId) {
+        await bound.close();
+        return null;
+      }
+      this.boundServers.set(projectId, bound);
+      return bound;
+    };
+    const connection = connect().finally(() => this.connecting.delete(projectId));
+    this.connecting.set(projectId, connection);
+    return connection;
   }
 
   // ── config CRUD (used by the controller) ─────────────────────────────────

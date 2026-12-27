@@ -74,7 +74,11 @@ Download the Windows x64 installer from [this fork’s releases](https://github.
                                    spoofed at C++ level)
 ```
 
-Each profile keeps its state on disk. Desktop launches open a window. MCP launches run headless on both engines. To switch modes, close the profile first. MCP cannot control or close a visible desktop session. The MCP server speaks the standard Anthropic Model Context Protocol over Streamable HTTP (plus legacy SSE) so it works with any client. Browser-drive tools call into Chrome DevTools Protocol under the hood.
+Desktop and Browser MCP share one running browser per profile. A desktop launch opens a native window. MCP defaults to `launch_profile({headless: true})` and reuses any running session. For manual login at the user's request, call `launch_profile({headless: false})`. A stopped profile opens in a native window. For an existing headless session this opens a live desktop view of the same pages, also available through **Show**. Select the login tab and click the page to type. Closing the live view leaves the browser running.
+
+On desktop, `activate_tab` selects the automation target without raising the window. Use a separate background tab in Chromium to avoid changing the page the user is editing. Firefox blocks MCP tab creation in a visible browser. While sharing, MCP blocks profile and tab closure and raw CDP commands. Page actions still affect the selected page.
+
+The profile-bound Browser MCP endpoint accepts independent Streamable HTTP requests. Managed Codex configurations allow 8 seconds for startup and 45 seconds per tool. The gateway limits `list_tabs` to 8 seconds and `launch_profile` to 35 seconds. After a timeout, check the current state before retrying an action that may already have taken effect.
 
 ## Features
 

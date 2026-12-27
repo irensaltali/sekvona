@@ -210,6 +210,11 @@ export function ProfileTile({
       {/* Actions — pinned to the card bottom so Launch aligns across a row
           regardless of how much content (tags / context line) sits above. */}
       <div className="flex gap-1.5 mt-auto pt-1">
+        {profile.isRunning && profile.headless && !terminating && (
+          <Button variant="accent" size="md" fullWidth disabled={pending} onClick={() => void onLaunch()}>
+            Show
+          </Button>
+        )}
         {terminating ? (
           <Button
             variant="secondary"

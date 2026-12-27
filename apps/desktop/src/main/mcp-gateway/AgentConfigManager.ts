@@ -20,6 +20,7 @@ import { promises as fs } from "node:fs";
 
 import {
   adapterFor,
+  CODEX_BROWSER_TIMEOUTS,
   type DesiredEndpoint,
 } from "./agentAdapters.ts";
 import {
@@ -37,11 +38,14 @@ import type {
 } from "./types.ts";
 
 /** Stable fingerprint of a desired endpoint set, for out-of-date detection. */
-export function hashDesired(desired: readonly DesiredEndpoint[]): string {
-  const canonical = [...desired]
+export function hashDesired(desired: readonly DesiredEndpoint[], agent?: AgentKind): string {
+  let canonical = [...desired]
     .sort((a, b) => a.key.localeCompare(b.key))
     .map((e) => `${e.key}\u0000${e.url}\u0000${e.authEnvName ?? ""}`)
     .join("\u0001");
+  if (agent === "codex" && desired.some(e => e.key.endsWith("_browser"))) {
+    canonical += "\u0001" + CODEX_BROWSER_TIMEOUTS.join("\n");
+  }
   // A short, stable digest is enough; this is a change detector, not a secret.
   let h = 0x811c9dc5;
   for (let i = 0; i < canonical.length; i += 1) {
@@ -245,11 +249,11 @@ export class AgentConfigManager {
   private async viewFor(projectId: string, directory: string): Promise<WorkspaceBindingView> {
     const binding = this.deps.workspaces.get(projectId, directory);
     if (!binding) return { projectId, directory, agents: [] };
-    const desiredHash = hashDesired(this.deps.desiredFor(projectId));
+    const desired = this.deps.desiredFor(projectId);
     return {
       projectId,
       directory,
-      agents: binding.agents.map((row) => this.agentView(directory, row, desiredHash)),
+      agents: binding.agents.map((row) => this.agentView(directory, row, hashDesired(desired, row.agent))),
     };
   }
 
@@ -337,7 +341,7 @@ export class AgentConfigManager {
       // Ownership is now durable; record the full success state.
       await this.deps.workspaces.updateAgentState(projectId, directory, row.agent, {
         ownedKeys: nextOwnedKeys,
-        desiredHash: hashDesired(desired),
+        desiredHash: hashDesired(desired, row.agent),
         fileHash: result.fileHash,
         lastInstalledAt: this.now(),
         status: "current",

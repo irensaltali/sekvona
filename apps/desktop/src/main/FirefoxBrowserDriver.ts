@@ -1,3 +1,4 @@
+import { type ManualPage, pageOrigin } from "./ManualPage.ts";
 import { EventEmitter } from "node:events";
 import { firefox, type BrowserContext, type Page } from "playwright-core";
 import { launchOptions } from "camoufox-js";
@@ -30,6 +31,8 @@ import type { RunningStateChange } from "./ChromiumBrowserDriver.ts";
 
 interface RunningFirefox {
   context: BrowserContext;
+  headless: boolean;
+  selected?: Page;
   startedAt: string;
   pid: number;
   hasProxyBridge: boolean;
@@ -235,6 +238,7 @@ export class FirefoxBrowserDriver extends EventEmitter implements BrowserDriver 
 
     const record: RunningFirefox = {
       context,
+      headless,
       startedAt,
       // Firefox/Playwright exposes no stable child pid for a persistent context;
       // pid is informational only, so 0 = unknown.
@@ -321,6 +325,7 @@ export class FirefoxBrowserDriver extends EventEmitter implements BrowserDriver 
   /** The page a driving command targets: the last opened, else the first. */
   private activePage(profileId: ProfileId): Page {
     const r = this.require(profileId);
+    if (r.selected && !r.selected.isClosed()) return r.selected;
     const pages = r.context.pages();
     if (pages.length === 0) throw new Error(`Profile ${profileId} has no open page`);
     return pages[pages.length - 1]!;
@@ -387,9 +392,11 @@ export class FirefoxBrowserDriver extends EventEmitter implements BrowserDriver 
     return { targetInfos };
   }
 
-  async newTab(profileId: ProfileId, url?: string): Promise<unknown> {
+  async newTab(profileId: ProfileId, url?: string, _sessionId?: string, desktopAction = false): Promise<unknown> {
     const r = this.require(profileId);
+    if (!r.headless && !desktopAction) throw new Error("Firefox cannot create a background tab without changing desktop focus. Select an existing tab.");
     const page = await r.context.newPage();
+    r.selected = page;
     if (url) await page.goto(url);
     const targetId = r.pageIds.get(page) ?? String(r.nextPageId++);
     r.pageIds.set(page, targetId);
@@ -398,8 +405,37 @@ export class FirefoxBrowserDriver extends EventEmitter implements BrowserDriver 
 
   async activateTab(profileId: ProfileId, targetId: string): Promise<unknown> {
     const page = this.pageById(profileId, targetId);
-    await page.bringToFront();
+    const running = this.require(profileId);
+    running.selected = page;
+    if (running.headless) await page.bringToFront();
     return { ok: true };
+  }
+
+  async manualPage(profileId: string, requested?: string): Promise<ManualPage> {
+    const page = requested ? this.pageById(profileId, requested) : this.activePage(profileId);
+    const id = this.require(profileId).pageIds.get(page)!;
+    return {
+      id,
+      async frame() {
+        const origin = pageOrigin(page.url());
+        const image = await page.screenshot({ type: "jpeg", quality: 80, scale: "css", timeout: 5000 });
+        return { image: image.toString("base64"), origin };
+      },
+      async input(event, expectedOrigin) {
+        if (pageOrigin(page.url()) !== expectedOrigin) return;
+        if (event.kind === "text") await page.keyboard.insertText(event.text);
+        else if (event.kind === "key") await page.keyboard.press((event.shift ? "Shift+" : "") + event.key);
+        else {
+          const { width, height } = page.viewportSize() ?? await page.evaluate(() =>
+            ({ width: window.innerWidth, height: window.innerHeight }));
+          if (event.kind === "scroll") {
+            await page.mouse.move(event.x * width, event.y * height);
+            await page.mouse.wheel(0, event.deltaY);
+          } else await page.mouse.click(event.x * width, event.y * height);
+        }
+      },
+      dispose() {},
+    };
   }
 
   async closeTab(profileId: ProfileId, targetId: string): Promise<unknown> {
