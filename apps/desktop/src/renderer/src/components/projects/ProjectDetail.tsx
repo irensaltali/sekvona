@@ -1,3 +1,4 @@
+import { addProfile, BrowserProfiles, type Rows } from "./BrowserProfiles";
 import { shortenProjectName } from "../../../../main/mcp-gateway/projectNames";
 import {
   useCallback,
@@ -126,12 +127,33 @@ export function ProjectDetail({
     );
   }, [project.enabled, project.id, run]);
 
-  const bindProfile = useCallback(
-    async (profileId: string | null) => {
-      await run(() => window.multizen.gateway.bindProfile(project.id, profileId));
-    },
-    [project.id, run],
-  );
+  const rows = [...(project.browserProfiles ?? (project.browserProfileId
+    ? [{ profileId: project.browserProfileId, alias: "default" }] : []))];
+  const defaultIndex = rows.findIndex(r => r.profileId === project.browserProfileId);
+  if (defaultIndex > 0) rows.unshift(...rows.splice(defaultIndex, 1));
+  const [editingAlias, setEditingAlias] = useState(false);
+  const saveProfiles = (next: Rows) => {
+    void run(() => window.multizen.gateway.updateProject(project.id, {
+      browserProfiles: next, browserProfileId: next[0]?.profileId ?? null,
+    }));
+  };
+  const launch = async (id: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await window.multizen.profiles.launch(id);
+      await loadDerived();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  useEffect(() => window.multizen.profiles.onRunningChanged?.(() => {
+    void window.multizen.gateway.bindableProfiles(project.id).then(res => {
+      if (res.ok) setProfiles(res.value);
+    });
+  }), [project.id]);
 
   const remove = useCallback(async () => {
     const confirmed = await confirm({
@@ -285,39 +307,28 @@ export function ProjectDetail({
             </button>
           </Field>
 
-          <Field
-            label="Browser profile"
-            hint="A profile belongs to at most one project. Binding one adds a profile-scoped browser endpoint."
+        </Section>
+
+        <Section title={`Browser profiles (${rows.length})`}>
+          <BrowserProfiles key={project.id} rows={rows} profiles={profiles} busy={busy}
+            onChange={saveProfiles} onLaunch={launch} onEditing={setEditingAlias} />
+          <select
+            value=""
+            disabled={busy || editingAlias}
+            aria-label="Browser profile"
+            onChange={e => {
+              const p = profiles.find(item => item.profileId === e.target.value);
+              if (p?.available) saveProfiles(addProfile(rows, p.profileId, p.name));
+            }}
+            className="mt-2 w-full rounded-lg bg-black/25 px-2 py-2 text-[12px] text-slate-200"
           >
-            <select
-              value={project.browserProfileId ?? ""}
-              disabled={busy}
-              aria-label="Browser profile"
-              onChange={(e) => void bindProfile(e.target.value === "" ? null : e.target.value)}
-              className="w-full text-[12.5px] text-slate-200 outline-none"
-              style={{
-                height: 32,
-                padding: "0 8px",
-                borderRadius: 8,
-                background: "rgba(0,0,0,0.25)",
-                boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.06)",
-              }}
-            >
-              <option value="">No browser profile</option>
-              {profiles.map((p) => (
-                <option key={p.profileId} value={p.profileId} disabled={!p.available}>
-                  {p.name}
-                  {p.available ? "" : ` — in use by ${p.boundToProjectId ?? "another project"}`}
-                </option>
-              ))}
-              {/* A bound profile the list no longer reports must still render, or
-                  the select would silently show "No browser profile". */}
-              {project.browserProfileId !== undefined &&
-                !profiles.some((p) => p.profileId === project.browserProfileId) && (
-                  <option value={project.browserProfileId}>{project.browserProfileId}</option>
-                )}
-            </select>
-          </Field>
+            <option value="">+ Add profile</option>
+            {profiles.filter(p => !rows.some(r => r.profileId === p.profileId)).map(p => (
+              <option key={p.profileId} value={p.profileId} disabled={!p.available}>
+                {p.name}{p.available ? "" : ` — in use by ${p.boundToProjectName ?? p.boundToProjectId ?? "another project"}`}
+              </option>
+            ))}
+          </select>
         </Section>
 
         <ServersSection

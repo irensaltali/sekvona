@@ -37,7 +37,7 @@ function cfg(
   opts: { enabled?: boolean; browserProfileId?: string } = {},
 ): ProjectConfig {
   return parseProjectConfig({
-    configVersion: CONFIG_VERSION,
+    configVersion: 2,
     id,
     enabled: opts.enabled ?? true,
     ...(opts.browserProfileId ? { browserProfileId: opts.browserProfileId } : {}),
@@ -126,7 +126,7 @@ test("a signed v1 project verifies before migrating to v2", async () => {
   const restored = await makeCoordinator(store, signer, salt).restoreAll(registry);
   assert.deepEqual(restored.quarantined, []);
   const config = restored.applied[0]?.config;
-  assert.equal(config?.configVersion, CONFIG_VERSION);
+  assert.equal(config?.configVersion, 2);
   assert.equal(
     config?.servers[0]?.transport === "streamable-http" && config.servers[0].auth,
     "headers",

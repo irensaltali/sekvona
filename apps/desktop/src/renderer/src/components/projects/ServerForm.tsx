@@ -468,7 +468,7 @@ export function ServerForm({
             </div>
             {draft.auth === "oauth" && (
               <p className="text-[11px] text-slate-500 mt-1.5">
-                Test connection opens sign-in in this project's browser profile.
+                Test connection opens sign-in in this project's default browser profile.
               </p>
             )}
           </div>
@@ -681,7 +681,7 @@ function TestPanel({
         <span className="text-[11px] text-slate-500 leading-relaxed flex-1 min-w-0">
           {blocking !== null
             ? "Complete the fields above to test."
-            : "Checks the server once, then disconnects. OAuth may open a sign-in tab in this project's browser profile."}
+            : "Checks the server once, then disconnects. OAuth may open a sign-in tab in this project's default browser profile."}
         </span>
       </div>
 

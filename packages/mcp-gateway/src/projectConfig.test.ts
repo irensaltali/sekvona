@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  CONFIG_VERSION,
+  LEGACY_CONFIG_VERSION,
   ConfigValidationError,
   migrate,
   parseProjectConfig,
@@ -12,7 +12,7 @@ import {
 
 function minimalRaw(): Record<string, unknown> {
   return {
-    configVersion: CONFIG_VERSION,
+    configVersion: LEGACY_CONFIG_VERSION,
     id: "proj",
     servers: [],
   };
@@ -75,7 +75,7 @@ test("v1 HTTP configuration migrates to header auth; OAuth round-trips without t
     id: "proj",
     servers: [{ transport: "streamable-http", id: "old", url: "https://x/mcp" }],
   });
-  assert.equal(old.configVersion, CONFIG_VERSION);
+  assert.equal(old.configVersion, LEGACY_CONFIG_VERSION);
   assert.equal(old.servers[0]?.transport === "streamable-http" && old.servers[0].auth, "headers");
   const next = parseProjectConfig({
     ...minimalRaw(),
@@ -213,9 +213,9 @@ test("rejects env ref in cwd", () => {
 
 test("migrate stamps version onto pre-versioned draft", () => {
   const migrated = migrate({ id: "p", servers: [] });
-  assert.equal(migrated["configVersion"], CONFIG_VERSION);
+  assert.equal(migrated["configVersion"], LEGACY_CONFIG_VERSION);
   const cfg = parseProjectConfig({ id: "p", servers: [] });
-  assert.equal(cfg.configVersion, CONFIG_VERSION);
+  assert.equal(cfg.configVersion, LEGACY_CONFIG_VERSION);
 });
 
 test("round-trips through JSON without loss", () => {
@@ -242,4 +242,20 @@ test("does not persist expanded env values", () => {
   const text = JSON.stringify(projectConfigToJson(cfg));
   assert.ok(text.includes("${SECRET}"));
   assert.ok(!text.includes("expanded"));
+});
+
+test("v3 profile lists require distinct ids and aliases and an explicit bound default", () => {
+  const a = { profileId: "p1", alias: "user-1" };
+  const b = { profileId: "p2", alias: "user_2" };
+  const raw = { ...minimalRaw(), configVersion: 3, browserProfiles: [a, b], defaultBrowserProfileId: "p2" };
+  const parsed = parseProjectConfig(raw);
+  assert.deepEqual(parseProjectConfig(projectConfigToJson(parsed)), parsed);
+  for (const patch of [
+    { browserProfiles: [a, { ...b, alias: a.alias }] },
+    { browserProfiles: [a, { ...b, profileId: a.profileId }], defaultBrowserProfileId: a.profileId },
+    { browserProfiles: [{ ...a, alias: "Wrong role" }, b] },
+    { browserProfiles: [] }, { defaultBrowserProfileId: "outside" },
+    { defaultBrowserProfileId: undefined }, { browserProfileId: a.profileId },
+    { configVersion: 2 },
+  ]) assert.throws(() => parseProjectConfig({ ...raw, ...patch }), ConfigValidationError);
 });

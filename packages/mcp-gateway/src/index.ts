@@ -49,6 +49,10 @@ export {
 // Versioned project config schema.
 export {
   CONFIG_VERSION,
+  LEGACY_CONFIG_VERSION,
+  browserBindings,
+  defaultProfileId,
+  type BrowserProfileBinding,
   ConfigValidationError,
   migrate,
   parseProjectConfig,

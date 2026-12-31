@@ -1,3 +1,4 @@
+import { addProfile, BrowserProfiles, type Rows } from "./BrowserProfiles";
 import { shortenProjectName, NEW_PROJECT_ID_LIMIT, PROJECT_NAME_LIMIT } from "../../../../main/mcp-gateway/projectNames";
 import { useCallback, useEffect, useMemo, useState, type JSX } from "react";
 import { AlertTriangle, Check, FolderPlus, Plus, X } from "lucide-react";
@@ -82,7 +83,9 @@ export function NewProjectWizard({
   const [step, setStep] = useState<StepId>("identity");
   const [name, setName] = useState("");
   const [idOverride, setIdOverride] = useState<string | null>(null);
-  const [profileId, setProfileId] = useState<string | null>(null);
+  const [rows, setRows] = useState<Rows>([]);
+  const [editingAlias, setEditingAlias] = useState(false);
+  const profileId = rows[0]?.profileId ?? null;
   const [profiles, setProfiles] = useState<BindableProfileView[]>([]);
   const [addServer, setAddServer] = useState(false);
   const [serverDraft, setServerDraft] = useState<ServerDraft>(() => emptyServerDraft());
@@ -113,7 +116,8 @@ export function NewProjectWizard({
     setStep("identity");
     setName("");
     setIdOverride(null);
-    setProfileId(null);
+    setRows([]);
+    setEditingAlias(false);
     setAddServer(false);
     setServerDraft(emptyServerDraft());
     setDirectories([]);
@@ -162,7 +166,7 @@ export function NewProjectWizard({
           ? base
           : [...base, { profileId: created.id, name: created.name, available: true }];
       });
-      setProfileId(created.id);
+      setRows(current => addProfile(current, created.id, created.name));
       onProfilesChanged?.();
       return null;
     } catch (e) {
@@ -198,7 +202,7 @@ export function NewProjectWizard({
       const input: ProjectSetupInput = {
         id,
         ...(name.trim().length > 0 ? { label: name.trim() } : {}),
-        ...(profileId !== null ? { browserProfileId: profileId } : {}),
+        ...(profileId !== null ? { browserProfileId: profileId, browserProfiles: rows } : {}),
         ...(addServer ? { server: serverDraftToInput(serverDraft) } : {}),
         directories: directories
           // A folder with no agent selected installs nothing; keep it out of the
@@ -245,6 +249,7 @@ export function NewProjectWizard({
     name,
     onCreated,
     profileId,
+    rows,
     reset,
     serverDraft,
     serverError,
@@ -254,14 +259,14 @@ export function NewProjectWizard({
   const isLast = stepIndex === STEPS.length - 1;
   const blocking =
     step === "identity" ? idError : step === "server" ? serverError : null;
-  const anyBusy = busy || profileCreating;
+  const anyBusy = busy || profileCreating || editingAlias;
 
   return (
     <Modal
       open={open}
       onClose={close}
       title="New project"
-      subtitle="Group MCP servers, an optional browser profile, and the folders whose agents should see them."
+      subtitle="Group MCP servers, browser profiles, and the folders whose agents should see them."
       width={620}
       footer={
         installIssues.length > 0 ? (
@@ -409,8 +414,10 @@ export function NewProjectWizard({
             {step === "profile" && (
               <ProfileStep
                 profiles={profiles}
-                selected={profileId}
-                onSelect={setProfileId}
+                selected={rows}
+                onSelect={setRows}
+                editing={editingAlias}
+                onEditing={setEditingAlias}
                 onCreate={createProfile}
               />
             )}
@@ -544,11 +551,15 @@ function ProfileStep({
   profiles,
   selected,
   onSelect,
+  editing,
+  onEditing,
   onCreate,
 }: {
   profiles: readonly BindableProfileView[];
-  selected: string | null;
-  onSelect: (v: string | null) => void;
+  selected: Rows;
+  onSelect: (v: Rows) => void;
+  editing: boolean;
+  onEditing: (active: boolean) => void;
   onCreate: (name: string) => Promise<string | null>;
 }): JSX.Element {
   const [creating, setCreating] = useState(false);
@@ -577,28 +588,33 @@ function ProfileStep({
   return (
     <div>
       <p className="text-[12px] text-slate-400 leading-relaxed mb-3">
-        Binding a browser profile adds a profile-scoped browser endpoint to this project.
+        Select profiles to share through one Browser MCP endpoint.
         A profile belongs to at most one project.
       </p>
-      <div className="space-y-1.5" role="radiogroup" aria-label="Browser profile">
+      <BrowserProfiles rows={selected} profiles={profiles} busy={busy} onChange={onSelect} onEditing={onEditing} />
+      <div className="space-y-1.5 mt-3" role="group" aria-label="Browser profiles">
         <ProfileOption
           label="No browser profile"
           detail="Add one later if you need browser control."
-          checked={selected === null}
-          onSelect={() => onSelect(null)}
+          checked={selected.length === 0}
+          disabled={editing || busy}
+          onSelect={() => onSelect([])}
         />
         {profiles.map((p) => (
           <ProfileOption
             key={p.profileId}
             label={p.name}
+            inUse={!p.available}
             detail={
               p.available
                 ? p.profileId
-                : `Already bound to “${p.boundToProjectId ?? "another project"}”`
+                : `Already bound to “${p.boundToProjectName ?? p.boundToProjectId ?? "another project"}”`
             }
-            checked={selected === p.profileId}
-            disabled={!p.available}
-            onSelect={() => onSelect(p.profileId)}
+            checked={selected.some(r => r.profileId === p.profileId)}
+            disabled={!p.available || editing || busy || (selected.length > 1 && selected[0]?.profileId === p.profileId)}
+            onSelect={() => onSelect(selected.some(r => r.profileId === p.profileId)
+              ? selected.filter(r => r.profileId !== p.profileId)
+              : addProfile(selected, p.profileId, p.name))}
           />
         ))}
         {profiles.length === 0 && (
@@ -697,12 +713,14 @@ function ProfileStep({
 function ProfileOption({
   label,
   detail,
+  inUse,
   checked,
   disabled,
   onSelect,
 }: {
   label: string;
   detail: string;
+  inUse?: boolean;
   checked: boolean;
   disabled?: boolean;
   onSelect: () => void;
@@ -723,7 +741,7 @@ function ProfileOption({
       }}
     >
       <input
-        type="radio"
+        type="checkbox"
         checked={checked}
         disabled={disabled}
         onChange={onSelect}
@@ -734,7 +752,7 @@ function ProfileOption({
         <span className="block text-[12.5px] text-slate-200 truncate">{label}</span>
         <span className="block mono text-[10.5px] text-slate-500 truncate">{detail}</span>
       </span>
-      {disabled === true && <Pill kind="idle">in use</Pill>}
+      {inUse && <Pill kind="idle">in use</Pill>}
     </label>
   );
 }

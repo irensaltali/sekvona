@@ -587,3 +587,31 @@ describe("wizard — submission", () => {
     expect(fake.api.setupProject).not.toHaveBeenCalled();
   });
 });
+
+it("keeps two profiles, resolves alias collisions and submits the starred default", async () => {
+  const fake = createFakeGateway({ profiles: [
+    { profileId: "a", name: "Role A", available: true },
+    { profileId: "b", name: "Role-A", available: true },
+  ] });
+  const { user } = setup(fake);
+  await user.type(screen.getByLabelText("Project name"), "School");
+  await advance(user, 1);
+  await user.click(await screen.findByLabelText("Role A"));
+  await user.click(screen.getByLabelText("Role-A"));
+  expect(screen.getByText("role-a-2")).toBeInTheDocument();
+  await user.click(screen.getByLabelText("Edit alias for Role-A"));
+  const field = screen.getByLabelText("Profile alias");
+  await user.clear(field);
+  await user.type(field, "role-a");
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  await user.clear(field);
+  await user.type(field, "student{Enter}");
+  await user.click(screen.getByLabelText("Set Role-A as default"));
+  expect(screen.getByLabelText("Remove Role-A from project")).toBeDisabled();
+  await advance(user, 2);
+  await user.click(screen.getByRole("button", { name: /create project/i }));
+  expect(vi.mocked(fake.api.setupProject).mock.calls[0]?.[0]).toMatchObject({
+    browserProfileId: "b",
+    browserProfiles: [{ profileId: "b", alias: "student" }, { profileId: "a", alias: "role-a" }],
+  });
+});

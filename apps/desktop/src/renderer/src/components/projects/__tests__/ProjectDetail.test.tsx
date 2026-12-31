@@ -111,15 +111,18 @@ describe("Overview — browser profile binding", () => {
     const select = await screen.findByLabelText("Browser profile");
 
     await user.selectOptions(select, "free");
-    expect(fake.api.bindProfile).toHaveBeenCalledWith("beta", "free");
+    expect(fake.api.updateProject).toHaveBeenCalledWith("beta", {
+      browserProfileId: "free", browserProfiles: [{ profileId: "free", alias: "free-one" }],
+    });
 
     // Re-render with the binding applied, then clear it.
     const bound = project("beta", { label: "Beta", browserProfileId: "free" });
     installFakeGateway(fake);
     render(<ProjectDetail project={bound} onChanged={vi.fn()} onDeleted={vi.fn()} />);
-    const selects = await screen.findAllByLabelText("Browser profile");
-    await user.selectOptions(selects[selects.length - 1]!, "");
-    expect(fake.api.bindProfile).toHaveBeenCalledWith("beta", null);
+    await user.click(await screen.findByLabelText("Remove Free One from project"));
+    expect(fake.api.updateProject).toHaveBeenCalledWith("beta", {
+      browserProfileId: null, browserProfiles: [],
+    });
   });
 
   it("surfaces an exclusive-binding conflict", async () => {
@@ -131,13 +134,13 @@ describe("Overview — browser profile binding", () => {
       ],
     });
     // The option is disabled in the UI, but the backend is the real guard.
-    fake.api.bindProfile = (async () => ({
+    fake.api.updateProject = (async () => ({
       ok: false as const,
       error: {
         code: "profile-bound:alpha",
         message: "That browser profile is already bound to the project “alpha”.",
       },
-    })) as typeof fake.api.bindProfile;
+    })) as typeof fake.api.updateProject;
     const { user } = setup(fake, view);
 
     // Drive the change handler directly through a value the backend rejects.

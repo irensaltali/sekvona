@@ -27,7 +27,23 @@ import {
   type ServerId,
 } from "./ids.js";
 
-export const CONFIG_VERSION = 2 as const;
+export const CONFIG_VERSION = 3 as const;
+export const LEGACY_CONFIG_VERSION = 2 as const;
+
+export interface BrowserProfileBinding {
+  readonly profileId: string;
+  readonly alias: string;
+}
+
+/** Preserve the signed v2 document until its bindings are edited. */
+export function browserBindings(config: ProjectConfig): readonly BrowserProfileBinding[] {
+  return config.browserProfiles ?? (config.browserProfileId
+    ? [{ profileId: config.browserProfileId, alias: "default" }] : []);
+}
+
+export function defaultProfileId(config: ProjectConfig | undefined): string | undefined {
+  return config?.defaultBrowserProfileId ?? config?.browserProfileId;
+}
 
 export class ConfigValidationError extends Error {
   override readonly name = "ConfigValidationError";
@@ -92,13 +108,15 @@ export interface HttpServerConfig {
 export type ServerConfig = StdioServerConfig | HttpServerConfig;
 
 export interface ProjectConfig {
-  readonly configVersion: typeof CONFIG_VERSION;
+  readonly configVersion: typeof CONFIG_VERSION | typeof LEGACY_CONFIG_VERSION;
   readonly id: ProjectId;
   readonly label?: string;
   /** Project-level desired enable flag. Disabled projects start nothing. */
   readonly enabled: boolean;
   /** Optional association with a browser profile for the browser route. */
   readonly browserProfileId?: string;
+  readonly browserProfiles?: readonly BrowserProfileBinding[];
+  readonly defaultBrowserProfileId?: string;
   readonly localAuth: LocalAuthConfig;
   readonly servers: readonly ServerConfig[];
 }
@@ -294,13 +312,16 @@ export function parseProjectConfig(raw: unknown): ProjectConfig {
   }
   const migrated = migrate(raw);
 
+  const version = migrated["configVersion"];
   requireKeys(
     migrated,
-    ["configVersion", "id", "label", "enabled", "browserProfileId", "localAuth", "servers"],
+    ["configVersion", "id", "label", "enabled",
+      ...(version === CONFIG_VERSION ? ["browserProfiles", "defaultBrowserProfileId"] : ["browserProfileId"]),
+      "localAuth", "servers"],
     "$",
   );
 
-  if (migrated["configVersion"] !== CONFIG_VERSION) {
+  if (version !== CONFIG_VERSION && version !== LEGACY_CONFIG_VERSION) {
     throw new ConfigValidationError(
       `Unsupported configVersion ${JSON.stringify(migrated["configVersion"])}`,
       "$.configVersion",
@@ -331,6 +352,35 @@ export function parseProjectConfig(raw: unknown): ProjectConfig {
     }
   }
 
+  const bindings: BrowserProfileBinding[] = [];
+  const defaultId = migrated["defaultBrowserProfileId"];
+  if (version === CONFIG_VERSION) {
+    const rows = migrated["browserProfiles"] ?? [];
+    if (!Array.isArray(rows) || migrated["browserProfiles"] === null) {
+      throw new ConfigValidationError("Expected an array", "$.browserProfiles");
+    }
+    const ids = new Set<string>();
+    const aliases = new Set<string>();
+    for (const [index, row] of rows.entries()) {
+      const path = `$.browserProfiles[${index}]`;
+      if (!isPlainObject(row)) throw new ConfigValidationError("Expected a binding", path);
+      requireKeys(row, ["profileId", "alias"], path);
+      const { profileId, alias } = row;
+      if (typeof profileId !== "string" || !profileId.trim() || ids.has(profileId)) {
+        throw new ConfigValidationError("Missing or duplicate profile", path);
+      }
+      if (typeof alias !== "string" || !/^[a-z0-9_-]+$/.test(alias) || aliases.has(alias)) {
+        throw new ConfigValidationError("Use a unique alias with lowercase letters, numbers, - or _", path);
+      }
+      ids.add(profileId);
+      aliases.add(alias);
+      bindings.push({ profileId, alias });
+    }
+    if (ids.size ? typeof defaultId !== "string" || !ids.has(defaultId) : defaultId !== undefined) {
+      throw new ConfigValidationError("Choose a bound default profile", "$.defaultBrowserProfileId");
+    }
+  }
+
   const servers = migrated["servers"];
   if (servers !== undefined && !Array.isArray(servers)) {
     throw new ConfigValidationError("servers must be an array", "$.servers");
@@ -347,11 +397,13 @@ export function parseProjectConfig(raw: unknown): ProjectConfig {
   }
 
   return {
-    configVersion: CONFIG_VERSION,
+    configVersion: version,
     id,
     ...(label !== undefined ? { label } : {}),
     enabled,
     ...(browserProfileId !== undefined ? { browserProfileId } : {}),
+    ...(version === CONFIG_VERSION ? { browserProfiles: bindings } : {}),
+    ...(typeof defaultId === "string" ? { defaultBrowserProfileId: defaultId } : {}),
     localAuth: parseLocalAuth(migrated["localAuth"], "$.localAuth"),
     servers: parsedServers,
   };
@@ -366,7 +418,7 @@ export function parseProjectConfig(raw: unknown): ProjectConfig {
 export function migrate(raw: Record<string, unknown>): Record<string, unknown> {
   const version = raw["configVersion"];
   if (version === undefined || version === 0 || version === 1) {
-    return { ...raw, configVersion: CONFIG_VERSION };
+    return { ...raw, configVersion: LEGACY_CONFIG_VERSION };
   }
   return raw;
 }
@@ -383,6 +435,8 @@ export function projectConfigToJson(config: ProjectConfig): Record<string, unkno
     ...(config.label !== undefined ? { label: config.label } : {}),
     enabled: config.enabled,
     ...(config.browserProfileId !== undefined ? { browserProfileId: config.browserProfileId } : {}),
+    ...(config.browserProfiles ? { browserProfiles: config.browserProfiles.map(row => ({ ...row })) } : {}),
+    ...(config.defaultBrowserProfileId ? { defaultBrowserProfileId: config.defaultBrowserProfileId } : {}),
     localAuth: {
       enabled: config.localAuth.enabled,
       ...(config.localAuth.tokenRef !== undefined ? { tokenRef: config.localAuth.tokenRef } : {}),

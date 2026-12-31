@@ -172,7 +172,7 @@ export function ProjectsScreen({
                 No projects yet
               </div>
               <div className="text-[11px] text-slate-500 mt-1 leading-relaxed">
-                A project groups MCP servers, an optional browser profile, and the
+                A project groups MCP servers, browser profiles, and the
                 folders whose agents should see them.
               </div>
               <Button
@@ -294,7 +294,7 @@ function ProjectRow({
         {project.browserProfileId !== undefined && (
           <>
             <span aria-hidden>·</span>
-            <span title={`Bound to browser profile ${project.browserProfileId}`}>browser</span>
+            <span title="Bound browser profiles">browser · {project.browserProfiles?.length ?? 1}</span>
           </>
         )}
         {project.localAuth.enabled && (
