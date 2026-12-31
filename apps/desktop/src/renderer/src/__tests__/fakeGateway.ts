@@ -278,6 +278,7 @@ export function createFakeGateway(
       const created = project(input.id, {
         ...(input.label !== undefined ? { label: input.label } : {}),
         enabled: input.enabled ?? false,
+        ...(input.browserProfiles ? { browserProfiles: input.browserProfiles } : {}),
         ...(input.browserProfileId !== undefined
           ? { browserProfileId: input.browserProfileId }
           : {}),
@@ -304,6 +305,7 @@ export function createFakeGateway(
       }
       const next: ProjectView = {
         ...current,
+        ...(patch.browserProfiles ? { browserProfiles: patch.browserProfiles } : {}),
         ...(patch.label !== undefined ? { label: patch.label } : {}),
         ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
       };
@@ -326,6 +328,7 @@ export function createFakeGateway(
         id: input.id,
         ...(input.label !== undefined ? { label: input.label } : {}),
         enabled: false,
+        ...(input.browserProfiles ? { browserProfiles: input.browserProfiles } : {}),
         ...(typeof input.browserProfileId === "string"
           ? { browserProfileId: input.browserProfileId }
           : {}),

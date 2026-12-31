@@ -1,3 +1,6 @@
+import type { BrowserProfileBinding } from "@multizen/mcp-gateway";
+export type { BrowserProfileBinding };
+
 /**
  * Serializable view types for the MCP Gateway IPC surface.
  *
@@ -54,6 +57,8 @@ export interface ProjectView {
   readonly id: string;
   readonly label?: string;
   readonly enabled: boolean;
+  readonly browserProfiles?: readonly BrowserProfileBinding[];
+  /** Default binding, also used by legacy single-profile clients. */
   readonly browserProfileId?: string;
   readonly localAuth: LocalAuthView;
   readonly servers: readonly ServerView[];
@@ -297,6 +302,8 @@ export interface CreateProjectInput {
   readonly id: string;
   readonly label?: string;
   readonly enabled?: boolean;
+  readonly browserProfiles?: readonly BrowserProfileBinding[];
+  /** Default binding, also used by legacy single-profile clients. */
   readonly browserProfileId?: string;
 }
 
@@ -305,6 +312,8 @@ export interface UpdateProjectInput {
   readonly label?: string;
   readonly enabled?: boolean;
   /** null clears the binding; a string sets it; omitted leaves unchanged. */
+  readonly browserProfiles?: readonly BrowserProfileBinding[];
+  /** Default binding, also used by legacy single-profile clients. */
   readonly browserProfileId?: string | null;
 }
 
@@ -418,6 +427,8 @@ export interface ProjectSetupInput {
   readonly id: string;
   readonly label?: string;
   /** Exclusive browser-profile binding, or null/undefined for none. */
+  readonly browserProfiles?: readonly BrowserProfileBinding[];
+  /** Default binding, also used by legacy single-profile clients. */
   readonly browserProfileId?: string | null;
   /** Optional first upstream server. */
   readonly server?: ServerInput;
@@ -437,6 +448,9 @@ export interface ProjectSetupResultView {
 
 /** A browser profile as offered in the exclusive binding selector. */
 export interface BindableProfileView {
+  readonly running?: boolean;
+  readonly headless?: boolean;
+  readonly boundToProjectName?: string;
   readonly profileId: string;
   readonly name: string;
   /** Project currently holding this profile, when bound elsewhere. */

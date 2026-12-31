@@ -314,3 +314,50 @@ test("projectBoundTo is the single guard a host deletion hook can consult", asyn
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("legacy bindings upgrade on edit, persist all aliases and reject partial conflicts", async t => {
+  const dir = tmp();
+  const vault = new MemoryVault();
+  let svc = makeService(dir, vault);
+  t.after(async () => { await svc.shutdown(); rmSync(dir, { recursive: true, force: true }); });
+  await svc.start();
+  const ctl = makeController(svc);
+  const legacy = await ctl.createProject({ id: "one", browserProfileId: "prof-a" });
+  assert.ok(legacy.ok);
+  assert.deepEqual(legacy.value.browserProfiles, [{ profileId: "prof-a", alias: "default" }]);
+  await ctl.updateProject("one", { label: "School" });
+  assert.equal(svc.configOf("one")?.configVersion, 2);
+  const rows = [{ profileId: "prof-a", alias: "admin" }, { profileId: "prof-b", alias: "student" }];
+  const patch = { browserProfiles: rows, browserProfileId: "prof-a" };
+  assert.ok((await ctl.updateProject("one", patch)).ok);
+  assert.equal(svc.configOf("one")?.configVersion, 3);
+  assert.equal((await ctl.updateProject("one", { ...patch, browserProfileId: "prof-c" })).ok, false);
+  assert.equal((await ctl.createProject({ id: "two", browserProfileId: "prof-c",
+    browserProfiles: [{ profileId: "prof-c", alias: "new" }, rows[1]!] })).ok, false);
+  assert.equal(svc.projectBoundTo("prof-c"), null);
+  assert.equal(svc.projectBoundTo("prof-b"), "one");
+  await svc.shutdown();
+  svc = makeService(dir, vault);
+  await svc.start();
+  assert.deepEqual(svc.configOf("one")?.browserProfiles, rows);
+  assert.equal(svc.projectBoundTo("prof-b"), "one");
+  assert.ok((await makeController(svc).updateProject("one", { browserProfiles: [], browserProfileId: null })).ok);
+  assert.equal(svc.projectBoundTo("prof-b"), null);
+  assert.equal(svc.projectBoundTo("prof-a"), null);
+});
+
+test("two competing profile lists cannot both claim their secondary profile", async t => {
+  const dir = tmp();
+  const svc = makeService(dir);
+  t.after(async () => { await svc.shutdown(); rmSync(dir, { recursive: true, force: true }); });
+  await svc.start();
+  const ctl = makeController(svc);
+  const results = await Promise.all(["a", "b"].map(id => ctl.createProject({
+    id, browserProfileId: "prof-" + id, browserProfiles: [
+      { profileId: "prof-" + id, alias: "owner" }, { profileId: "prof-c", alias: "other" },
+    ],
+  })));
+  assert.equal(results.filter(r => r.ok).length, 1);
+  assert.equal(svc.allConfigs().length, 1);
+  assert.equal(svc.projectBoundTo("prof-c"), svc.allConfigs()[0]?.id);
+});

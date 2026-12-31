@@ -31,6 +31,8 @@ import * as path from "node:path";
 import { homedir } from "node:os";
 
 import {
+  browserBindings,
+  defaultProfileId,
   hashConfig,
   parseProjectConfig,
   ProjectConfigStore,
@@ -177,7 +179,7 @@ export interface GatewayServiceDeps {
    * Resolve browser-profile display names for the binding selector. Optional so
    * tests can omit it; the gateway never mutates profiles through this.
    */
-  readonly listProfiles?: () => ReadonlyArray<{ id: string; name: string }>;
+  readonly listProfiles?: () => ReadonlyArray<{ id: string; name: string; running?: boolean; headless?: boolean }>;
   /** Open an authorization page in a project's bound browser profile. */
   readonly openOAuthUrl?: (profileId: string, url: string) => Promise<void>;
   /** Optional runtime options (env allowlist, injected factories for tests). */
@@ -399,7 +401,7 @@ export class GatewayService {
         ...(authEnvName !== undefined ? { authEnvName } : {}),
       });
     }
-    if (config.browserProfileId !== undefined) {
+    if (defaultProfileId(config) !== undefined) {
       out.push({
         key: browserEntryKey(projectId),
         url: `${base}/mcp/projects/${projectId}/browser`,
@@ -721,7 +723,7 @@ export class GatewayService {
     const { projects } = await this.store.loadAll();
     this.configs.clear();
     for (const { config } of projects) {
-      if (this.quarantineSuppresses(config.id)) continue;
+      if (this.quarantineSuppresses(config.id) || this.rejectConflictingBindings(config)) continue;
       this.configs.set(config.id, config);
     }
   }
@@ -894,6 +896,7 @@ export class GatewayService {
         if (otherPending.has(applied.projectId) && !ledger.pending[applied.projectId]) continue;
         const prior = this.state.revisions[applied.projectId] ?? 0;
         if (applied.revision < prior) continue;
+        if (this.rejectConflictingBindings(applied.config)) continue;
         const id = applied.projectId;
         const localConfig = this.configs.get(id);
         const edit = ledger.pending[id];
@@ -1210,17 +1213,28 @@ export class GatewayService {
 
   private async boundServerFor(projectId: string): Promise<ProfileBoundServer | null> {
     const config = this.configs.get(projectId);
-    if (!config || !config.browserProfileId) return null;
+    const profileId = defaultProfileId(config);
+    if (!config || !profileId) return null;
     const cached = this.boundServers.get(projectId);
-    if (cached && cached.boundProfileId === config.browserProfileId) return cached;
+    if (cached && cached.boundProfileId === profileId) return cached;
     const pending = this.connecting.get(projectId);
     if (pending) return pending;
-    const profileId = config.browserProfileId;
+
     const connect = async () => {
       if (cached) await this.invalidateBoundServer(projectId);
       const opts = this.deps.makeBoundServer(projectId, profileId);
-      const bound = await createProfileBoundServer({ ...opts, boundProfileId: profileId });
-      if (this.configs.get(projectId)?.browserProfileId !== profileId) {
+      const bound = await createProfileBoundServer({
+        ...opts, boundProfileId: profileId,
+        // Resolve on every call, including calls from previously connected clients.
+        bindings: () => {
+          const live = this.configs.get(projectId);
+          if (!live?.enabled || this.quarantineSuppresses(projectId)) return [];
+          return browserBindings(live).map(row => ({
+            ...row, isDefault: row.profileId === defaultProfileId(live),
+          }));
+        },
+      });
+      if (defaultProfileId(this.configs.get(projectId)) !== profileId) {
         await bound.close();
         return null;
       }
@@ -1262,6 +1276,7 @@ export class GatewayService {
     resolvedRevision?: number,
   ): Promise<void> {
     const validated = parseProjectConfig(projectConfigToJson(config));
+    this.assertBindingsFree(validated);
     const edit = this.stageEdit(
       validated,
       resolvedRevision ?? this.state.revisions[validated.id] ?? 0,
@@ -1570,7 +1585,8 @@ export class GatewayService {
     if (losing.enabled !== current.enabled) {
       out.push(losing.enabled ? "would switch it on" : "would switch it off");
     }
-    if (losing.browserProfileId !== current.browserProfileId) out.push("browser profile");
+    if (defaultProfileId(losing) !== defaultProfileId(current) ||
+        JSON.stringify(browserBindings(losing)) !== JSON.stringify(browserBindings(current))) out.push("browser profile");
     if (losing.localAuth.enabled !== current.localAuth.enabled) out.push("token requirement");
 
     const currentServers = new Map(current.servers.map((x) => [x.id, x]));
@@ -1646,6 +1662,7 @@ export class GatewayService {
           const verified = await bridge.inspect(projectId).catch(() => null);
           const head = verified?.applied.find((p) => p.projectId === projectId);
           if (head && hashConfig(head.config) === latest.winnerHash) {
+            this.assertBindingsFree(head.config);
             await this.store.save(head.config);
             await this.pruneOAuthForConfigChange(this.configs.get(projectId), head.config);
             this.configs.set(projectId, head.config);
@@ -1698,10 +1715,34 @@ export class GatewayService {
     return next;
   }
 
+  private bindingConflict(config: ProjectConfig): string | undefined {
+    for (const { profileId } of browserBindings(config)) {
+      const holder = this.projectBoundTo(profileId);
+      if (holder && holder !== config.id) return holder;
+    }
+    return undefined;
+  }
+
+  private assertBindingsFree(config: ProjectConfig): void {
+    const holder = this.bindingConflict(config);
+    if (holder) throw new Error(`A browser profile is already bound to project ${holder}.`);
+  }
+
+  private rejectConflictingBindings(config: ProjectConfig): boolean {
+    const holder = this.bindingConflict(config);
+    if (!holder) return false;
+    this.state.quarantine[config.id] = {
+      projectId: config.id, code: "profile-bound",
+      reason: `A browser profile is already bound to project ${holder}.`,
+      detectedAt: new Date().toISOString(), localRetained: this.configs.has(config.id),
+    };
+    return true;
+  }
+
   /** The project currently binding `profileId`, or null when it is free. */
   projectBoundTo(profileId: string): string | null {
     for (const config of this.configs.values()) {
-      if (config.browserProfileId === profileId) return config.id;
+      if (browserBindings(config).some(b => b.profileId === profileId)) return config.id;
     }
     return null;
   }
@@ -1715,12 +1756,13 @@ export class GatewayService {
    */
   async applyWithBindingGuard(
     projectId: string,
-    desiredProfileId: string | null | undefined,
+    desiredProfileId: string | readonly string[] | null | undefined,
     mutate: () => Promise<void>,
   ): Promise<{ ok: true } | { ok: false; conflictProjectId: string }> {
     return this.serializeBinding(async () => {
-      if (typeof desiredProfileId === "string") {
-        const holder = this.projectBoundTo(desiredProfileId);
+      const ids = typeof desiredProfileId === "string" ? [desiredProfileId] : desiredProfileId ?? [];
+      for (const id of ids) {
+        const holder = this.projectBoundTo(id);
         if (holder !== null && holder !== projectId) {
           return { ok: false as const, conflictProjectId: holder };
         }
@@ -1742,7 +1784,12 @@ export class GatewayService {
       return {
         profileId: p.id,
         name: p.name,
-        ...(holder !== null ? { boundToProjectId: holder } : {}),
+        ...(p.running !== undefined ? { running: p.running } : {}),
+        ...(p.headless !== undefined ? { headless: p.headless } : {}),
+        ...(holder !== null ? {
+          boundToProjectId: holder,
+          boundToProjectName: this.configs.get(holder)?.label ?? holder,
+        } : {}),
         available: holder === null || holder === forProjectId,
       };
     });
@@ -1934,7 +1981,7 @@ export class GatewayService {
         this.deps.listProfiles?.().some((profile) => profile.id === profileIdOverride) &&
         this.projectBoundTo(profileIdOverride) === null;
       const profileId =
-        project?.browserProfileId ?? (selectedAvailable ? profileIdOverride : undefined);
+        defaultProfileId(project) ?? (selectedAvailable ? profileIdOverride : undefined);
       if (!profileId) {
         return {
           ok: false,
@@ -2011,7 +2058,8 @@ export class GatewayService {
     if (!project || !server || server.transport !== "streamable-http" || server.auth !== "oauth") {
       throw new Error("OAuth server was not found.");
     }
-    if (!project.browserProfileId)
+    const profileId = defaultProfileId(project);
+    if (!profileId)
       throw new Error("Bind a browser profile to this project before signing in.");
     const values: Record<string, string> = {};
     for (const name of probeReferencedNames(server)) {
@@ -2028,7 +2076,7 @@ export class GatewayService {
       headers: resolver.resolveMap(server.headers, `server.${server.id}.headers`),
     };
     try {
-      await this.oauth.authorize(projectId, actual, project.browserProfileId, true, true);
+      await this.oauth.authorize(projectId, actual, profileId, true, true);
     } catch (error) {
       throw new Error(oauthFailure(error));
     }
@@ -2042,7 +2090,7 @@ export class GatewayService {
       serverNow.transport !== "streamable-http" ||
       serverNow.auth !== "oauth" ||
       serverNow.url !== server.url ||
-      projectNow.browserProfileId !== project.browserProfileId
+      defaultProfileId(projectNow) !== profileId
     ) {
       this.oauth.discardExcept(projectId, serverId, undefined);
       throw new Error("Project or server configuration changed during OAuth sign-in; please retry.");

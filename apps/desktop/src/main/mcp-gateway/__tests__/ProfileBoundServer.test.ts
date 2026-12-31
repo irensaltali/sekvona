@@ -84,9 +84,10 @@ test("advertised tools exclude profile-library tools and strip profile_id", asyn
   // Page tools present.
   assert.ok(names.has("navigate"));
   assert.ok(names.has("extract"));
+  assert.ok(names.has("list_profiles"));
   // Profile-library tools absent (enumerate / mutate / delete the library).
   for (const blocked of [
-    "list_profiles",
+
     "create_profile",
     "update_profile",
     "delete_profile",

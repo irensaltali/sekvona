@@ -275,7 +275,15 @@ test("binding a profile adds the browser endpoint; unbinding removes it", async 
       `${BASE}/mcp/projects/proj/browser`,
     );
 
-    await ctl.bindProfile("proj", null);
+    const before = readFileSync(configPath(ws, "kiro-cli"), "utf8");
+    const browserProfiles = [
+      { profileId: "profile-1", alias: "admin" }, { profileId: "profile-2", alias: "student" },
+    ];
+    for (const browserProfileId of ["profile-1", "profile-2"]) {
+      assert.ok((await ctl.updateProject("proj", { browserProfiles, browserProfileId })).ok);
+      assert.equal(readFileSync(configPath(ws, "kiro-cli"), "utf8"), before);
+    }
+    assert.ok((await ctl.updateProject("proj", { browserProfiles: [], browserProfileId: null })).ok);
     assert.equal(
       jsonServers(configPath(ws, "kiro-cli")).m_proj_browser,
       undefined,

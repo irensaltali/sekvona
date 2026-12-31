@@ -13,19 +13,21 @@ import { fakeStdioFactory } from "./testSupport.ts";
 async function fixture(t: TestContext) {
   const id = "bound";
   const driver = new MockBrowserDriver();
+  const bindings = [{ profileId: id, alias: "admin", isDefault: true }];
   let launches = 0;
   let views = 0;
   const sessions = new ProfileSessions(
     async (key, headless) => {
       launches++;
-      assert.equal(key, id);
+      assert.ok(bindings.some(b => b.profileId === key));
       return driver.launch(key, headless);
     },
     key => driver.isHeadless(key),
     async () => { views++; },
   );
   const bound = await createProfileBoundServer({
-    profileManager: { get: () => ({ id }) } as unknown as ProfileManager,
+    bindings: () => bindings,
+    profileManager: { get: (key: string) => key === "missing" ? null : { id: key, name: key.toUpperCase() } } as unknown as ProfileManager,
     browserDriver: Object.assign(driver, { hasDesktopView: () => views > 0 }),
     boundProfileId: id,
     profileLifecycle: { launch: sessions.launch.bind(sessions) },
@@ -74,7 +76,7 @@ async function fixture(t: TestContext) {
     assert.ok(result, JSON.stringify(error));
     return { failed: !!result.isError, data: JSON.parse(result.content[0].text) };
   };
-  return { id, driver, sessions, url, post, call, counts: () => [launches, views] };
+  return { id, driver, bindings, sessions, url, post, call, counts: () => [launches, views] };
 }
 
 test("browser HTTP reconnects without SSE, stale session IDs or replay", async t => {
@@ -165,4 +167,36 @@ test("disconnecting a client releases the connection without stopping a profile"
   assert.equal((await call("launch_profile")).failed, false);
   assert.equal(driver.isRunning(id), true);
   assert.deepEqual(counts(), [1, 0]);
+});
+
+test("one HTTP endpoint isolates concurrent aliases and observes live changes", async t => {
+  const { bindings, call, driver, post, id } = await fixture(t);
+  bindings.push({ profileId: "second", alias: "student", isDefault: false });
+  const response = await post("tools/list", {});
+  const { result: { tools } } = JSON.parse(await response.text());
+  for (const tool of tools) {
+    if (tool.name !== "list_profiles") assert.equal(tool.inputSchema.properties.profile.type, "string");
+  }
+  const [admin, student] = await Promise.all([
+    call("launch_profile"), call("launch_profile", { profile: "student" }),
+  ]);
+  assert.equal(admin.data.id, id);
+  assert.equal(student.data.id, "second");
+  assert.deepEqual((await call("list_profiles")).data.profiles, [
+    { name: "BOUND", alias: "admin", default: true, running: true, available: true },
+    { name: "SECOND", alias: "student", default: false, running: true, available: true },
+  ]);
+  assert.equal((await call("list_tabs", { profile: "student", profile_id: id })).failed, true);
+  assert.equal((await call("close_profile", { profile: "second" })).failed, true);
+  assert.equal(driver.isRunning(id), true);
+  bindings.shift();
+  bindings[0]!.isDefault = true;
+  assert.equal((await call("close_profile", { profile: "admin" })).failed, true);
+  assert.equal(driver.isRunning(id), true);
+  assert.equal((await call("close_profile")).failed, false);
+  assert.equal(driver.isRunning("second"), false);
+  bindings.unshift({ profileId: "missing", alias: "offline", isDefault: true });
+  bindings[1]!.isDefault = false;
+  assert.equal((await call("launch_profile")).data.error.code, "PROFILE_UNAVAILABLE");
+  assert.equal(driver.isRunning("second"), false);
 });
