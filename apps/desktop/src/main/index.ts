@@ -800,7 +800,10 @@ app.whenReady().then(async () => {
         allowedHosts: gatewayAllowedHosts,
         baseUrl: `http://${gatewayHost}:${gatewayPort}`,
         listProfiles: () =>
-          profileManager.list().map((p) => ({ id: p.id, name: p.name })),
+          profileManager.list().map((p) => ({
+            id: p.id, name: p.name, running: browserDriver.isRunning(p.id),
+            headless: browserDriver.isHeadless(p.id),
+          })),
         openOAuthUrl: async (profileId, url) => {
           await launchProfile(profileId);
           await browserDriver.openTab(profileId, url);

@@ -19,6 +19,10 @@ import { NEW_PROJECT_ID_LIMIT, shortenProjectName } from "./projectNames.ts";
 
 import {
   CONFIG_VERSION,
+  LEGACY_CONFIG_VERSION,
+  projectConfigToJson,
+  browserBindings,
+  defaultProfileId,
   isEnvName,
   MIN_BUNDLE_PASSPHRASE_LENGTH,
   parseProjectConfig,
@@ -214,8 +218,9 @@ export class GatewayController {
       id: config.id,
       ...(config.label !== undefined ? { label: config.label } : {}),
       enabled: config.enabled,
-      ...(config.browserProfileId !== undefined
-        ? { browserProfileId: config.browserProfileId }
+      browserProfiles: browserBindings(config),
+      ...(defaultProfileId(config) !== undefined
+        ? { browserProfileId: defaultProfileId(config)! }
         : {}),
       localAuth: this.authView(config, tokenPresent),
       servers: config.servers.map(serverView),
@@ -245,13 +250,10 @@ export class GatewayController {
     let config: ProjectConfig;
     try {
       config = parseProjectConfig({
-        configVersion: CONFIG_VERSION,
         id: input.id,
         ...(input.label !== undefined ? { label: typeof input.label === "string" ? shortenProjectName(input.label) : input.label } : {}),
         enabled: input.enabled ?? false,
-        ...(input.browserProfileId !== undefined
-          ? { browserProfileId: input.browserProfileId }
-          : {}),
+        ...bindingFields(input),
         localAuth: { enabled: false },
         servers: [],
       });
@@ -260,7 +262,7 @@ export class GatewayController {
     }
     // A browser profile belongs to at most one project; check and claim it
     // atomically so two concurrent creates cannot both take it.
-    const guarded = await this.service.applyWithBindingGuard(input.id, input.browserProfileId, () =>
+    const guarded = await this.service.applyWithBindingGuard(input.id, browserBindings(config).map(b => b.profileId), () =>
       this.service.saveConfig(config),
     );
     if (!guarded.ok) return profileConflict(guarded.conflictProjectId);
@@ -273,9 +275,10 @@ export class GatewayController {
   ): Promise<GatewayOpResult<ProjectView>> {
     const initial = this.service.configOf(projectId);
     if (!initial) return fail("not-found", `project ${projectId} not found`);
-    const bindingChanged =
-      patch.browserProfileId !== undefined &&
-      patch.browserProfileId !== (initial.browserProfileId ?? null);
+    const bindingChanged = patch.browserProfiles !== undefined || patch.browserProfileId !== undefined;
+    if (patch.browserProfiles !== undefined && !Array.isArray(patch.browserProfiles)) {
+      return fail("invalid", "Expected a list of browser profiles.");
+    }
     // Build the snapshot INSIDE the binding guard so that two overlapping
     // calls always read the config at the moment they hold the lock, preventing
     // the second save from silently undoing the first edit.
@@ -283,32 +286,36 @@ export class GatewayController {
     let parseError: string | undefined;
     const guarded = await this.service.applyWithBindingGuard(
       projectId,
-      patch.browserProfileId,
+      patch.browserProfiles?.map(b => b?.profileId) ?? patch.browserProfileId,
       () => {
         const current = this.service.configOf(projectId);
         if (!current) throw new Error(`project ${projectId} not found`);
         try {
-          const next = parseProjectConfig({
-            ...toRaw(current),
+          const raw = toRaw(current);
+          if (bindingChanged) {
+            if (current.browserProfiles && patch.browserProfiles === undefined) {
+              throw new Error("Refresh this project before changing its profile list.");
+            }
+            delete raw.browserProfiles;
+            delete raw.defaultBrowserProfileId;
+            delete raw.browserProfileId;
+            Object.assign(raw, bindingFields(patch));
+          }
+          rebuilt = parseProjectConfig({
+            ...raw,
             ...(patch.label !== undefined ? { label: typeof patch.label === "string" ? shortenProjectName(patch.label) : patch.label } : {}),
             ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
-            ...(patch.browserProfileId !== undefined
-              ? patch.browserProfileId === null
-                ? {}
-                : { browserProfileId: patch.browserProfileId }
-              : {}),
           });
-          rebuilt = patch.browserProfileId === null ? stripBinding(next) : next;
         } catch (err) {
           parseError = (err as Error).message;
-          throw err;
+          return Promise.resolve();
         }
         return this.service.saveConfig(rebuilt);
       },
     );
     if (parseError) return fail("invalid", parseError);
     if (!guarded.ok) return profileConflict(guarded.conflictProjectId);
-    if (bindingChanged) await this.service.invalidateBoundServer(projectId);
+    if (bindingChanged && !defaultProfileId(rebuilt)) await this.service.invalidateBoundServer(projectId);
     return ok(await this.projectView(rebuilt));
   }
 
@@ -373,6 +380,7 @@ export class GatewayController {
       ...(input.label !== undefined ? { label: input.label } : {}),
       // Always start disabled; enabling is the last step.
       enabled: false,
+      ...(input.browserProfiles ? { browserProfiles: input.browserProfiles } : {}),
       ...(typeof input.browserProfileId === "string"
         ? { browserProfileId: input.browserProfileId }
         : {}),
@@ -650,7 +658,7 @@ export class GatewayController {
       projectId: config.id,
       baseUrl: this.baseUrl,
       proxies,
-      ...(config.browserProfileId !== undefined
+      ...(defaultProfileId(config) !== undefined
         ? { browser: `${this.baseUrl}/mcp/projects/${config.id}/browser` }
         : {}),
       authRequired: config.localAuth.enabled,
@@ -1275,17 +1283,20 @@ export class GatewayController {
 
 /** A mutable raw JSON object from a validated config (round-trips through parse). */
 function toRaw(config: ProjectConfig): Record<string, unknown> {
+  return projectConfigToJson(config);
+}
+
+function bindingFields(input: UpdateProjectInput): Record<string, unknown> {
+  if (input.browserProfiles !== undefined) {
+    return {
+      configVersion: CONFIG_VERSION,
+      browserProfiles: input.browserProfiles,
+      ...(input.browserProfileId != null ? { defaultBrowserProfileId: input.browserProfileId } : {}),
+    };
+  }
   return {
-    configVersion: config.configVersion,
-    id: config.id,
-    ...(config.label !== undefined ? { label: config.label } : {}),
-    enabled: config.enabled,
-    ...(config.browserProfileId !== undefined ? { browserProfileId: config.browserProfileId } : {}),
-    localAuth: {
-      enabled: config.localAuth.enabled,
-      ...(config.localAuth.tokenRef !== undefined ? { tokenRef: config.localAuth.tokenRef } : {}),
-    },
-    servers: config.servers.map(serverToRaw),
+    configVersion: LEGACY_CONFIG_VERSION,
+    ...(input.browserProfileId != null ? { browserProfileId: input.browserProfileId } : {}),
   };
 }
 
@@ -1311,11 +1322,4 @@ function serverToRaw(s: ServerConfig): Record<string, unknown> {
     url: s.url,
     headers: { ...s.headers },
   };
-}
-
-/** Rebuild a config without its browserProfileId (clearing a binding). */
-function stripBinding(config: ProjectConfig): ProjectConfig {
-  const raw = toRaw(config);
-  delete raw.browserProfileId;
-  return parseProjectConfig(raw);
 }

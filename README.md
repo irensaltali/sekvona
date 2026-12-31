@@ -159,13 +159,24 @@ A project holds four things:
 - **Upstream MCP servers** — `stdio` (command + args) or `http` (URL) servers that
   Sekvona proxies, each becoming its own endpoint at
   `http://127.0.0.1:7777/mcp/proxies/<project>/<server>`.
-- **A browser profile** (optional) — bind one and the project also serves
-  `http://127.0.0.1:7777/mcp/projects/<project>/browser`, the browser-drive tools
-  scoped to that one profile. Binding is **exclusive**: a profile belongs to at
-  most one project, and a bound profile cannot be deleted until you unbind it.
+- **Browser profiles** (optional) — all profiles in a project share one endpoint at
+  `http://127.0.0.1:7777/mcp/projects/<project>/browser`. Each profile can belong
+  to one project. Remove its binding before deleting it.
 - **Local folders** — zero or more directories on this machine.
 - **Per-folder agents** — for each folder, any of **Claude Code**, **Cursor**,
   **Codex**, **kiro-cli**.
+
+In **Browser profiles**, choose an alias for each account and star the default
+for OAuth and browser calls. Removing a binding leaves its browser running.
+Existing single-profile projects use the alias `default` until edited.
+Update all synced devices before editing profile lists. Older clients cannot
+read version 3 project configurations.
+
+Call `list_profiles()` on the project endpoint to see its aliases and availability.
+Use `launch_profile({profile: "admin"})` and `launch_profile({profile: "student"})`
+in parallel. Pass the alias on each subsequent call, such as
+`list_tabs({profile: "student"})`. Omitting it always selects the starred profile.
+An unknown alias or a missing local profile returns an error without switching accounts.
 
 For every folder × agent pair Sekvona maintains that agent's workspace config:
 

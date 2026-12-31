@@ -361,3 +361,27 @@ test("history never exposes a secret value", async () => {
     a.cleanup();
   }
 });
+
+test("profile lists sync across devices and history cannot reclaim a reassigned profile", async () => {
+  const store = new InMemoryConditionalObjectStore();
+  const a = await device(store);
+  const b = await device(store);
+  try {
+    await trust(a, b);
+    const rows = [{ profileId: "one", alias: "teacher" }, { profileId: "two", alias: "student" }];
+    assert.ok((await a.ctl.createProject({ id: "school", browserProfiles: rows, browserProfileId: "two" })).ok);
+    await b.svc.syncNow();
+    assert.deepEqual(b.svc.configOf("school")?.browserProfiles, rows);
+    assert.equal(b.svc.configOf("school")?.defaultBrowserProfileId, "two");
+    assert.ok((await a.ctl.updateProject("school", { browserProfiles: [rows[1]!], browserProfileId: "two" })).ok);
+    assert.ok((await a.ctl.createProject({ id: "other", browserProfileId: "one" })).ok);
+    assert.equal((await a.ctl.restoreProjectRevision("school", 1)).ok, false);
+    assert.equal(a.svc.projectBoundTo("one"), "other");
+    assert.ok((await a.ctl.deleteProject("other")).ok);
+    assert.ok((await a.ctl.restoreProjectRevision("school", 1)).ok);
+    assert.deepEqual(a.svc.configOf("school")?.browserProfiles, rows);
+  } finally {
+    a.cleanup();
+    b.cleanup();
+  }
+});

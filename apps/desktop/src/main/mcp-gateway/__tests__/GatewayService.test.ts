@@ -273,7 +273,13 @@ test("OAuth Connect reports failure when the probe succeeds but the live connect
   try {
     await svc.start();
     const ctl = makeController(svc);
-    await ctl.createProject({ id: "p", enabled: true, browserProfileId: "profile" });
+    await ctl.createProject({
+      id: "p", enabled: true, browserProfileId: "profile",
+      browserProfiles: [
+        { profileId: "other", alias: "student" },
+        { profileId: "profile", alias: "admin" },
+      ],
+    });
     await ctl.addServer("p", {
       transport: "streamable-http",
       id: "sentry",
@@ -281,8 +287,10 @@ test("OAuth Connect reports failure when the probe succeeds but the live connect
       url: "https://example.com/mcp",
       headers: {},
     });
-    svc.oauth.authorize = async () => {};
+    let usedProfile: string | undefined;
+    svc.oauth.authorize = async (_id, _server, profile) => { usedProfile = profile; };
     const result = await ctl.connectOAuthServer("p", "sentry");
+    assert.equal(usedProfile, "profile");
     assert.equal(result.ok, false);
     if (!result.ok) {
       assert.match(result.error.message, /live MCP connection failed: MCP tools\/list failed/);
